@@ -29,10 +29,23 @@ async function fixture(t) {
   await writeFile(fakeDocker, `#!${process.execPath}\n` + String.raw`
 const fs = require("node:fs");
 const cp = require("node:child_process");
-const args = process.argv.slice(2);
-fs.appendFileSync(process.env.FIXTURE_LOG, JSON.stringify(args) + "\n");
+const raw = process.argv.slice(2);
+fs.appendFileSync(process.env.FIXTURE_LOG, JSON.stringify(raw) + "\n");
 const mode = process.env.FIXTURE_MODE;
-const pinned = "sha256:" + "a".repeat(64);
+const pinned = "sha256:" + "a".repeat(64), socket = process.env.FIXTURE_SOCKET;
+if (raw[0] === "context") {
+  if (raw[1] === "show") { console.log(process.env.DOCKER_CONTEXT || "fixture-local"); process.exit(0); }
+  if (raw[1] === "inspect" && raw[2] === "--format" && raw[3] === "{{.Endpoints.docker.Host}}") {
+    console.log(mode === "remote-context" ? "ssh://fixture.invalid" : socket); process.exit(0);
+  }
+  process.exit(19);
+}
+// Treat the ambient active context as changed immediately after discovery.
+// Any unpinned operation (including restore allocation) would hit the wrong
+// daemon in this fixture. Explicit --host and unset ambient overrides are mandatory.
+if (raw[0] !== "--host" || raw[1] !== socket ||
+    Object.hasOwn(process.env, "DOCKER_CONTEXT") || Object.hasOwn(process.env, "DOCKER_HOST")) process.exit(18);
+const args = raw.slice(2);
 if (args[0] === "container" && args[1] === "inspect") {
   if (args.length !== 5 || args[2] !== "--format" || args[4] !== "cortex") process.exit(20);
   if (mode === "missing-container") process.exit(1);
@@ -43,15 +56,22 @@ if (args[0] === "container" && args[1] === "inspect") {
   console.log([status, layout, image, volume].join(" ")); process.exit(0);
 }
 if (args[0] === "volume" && args[1] === "inspect") process.exit(mode === "missing" ? 1 : 0);
-if (args[0] === "image" && args[1] === "inspect") process.exit(mode === "missing-image" ? 1 : 0);
+if (args[0] === "image" && args[1] === "inspect") {
+  if (mode === "missing-image") process.exit(1);
+  if (args.length !== 5 || args[2] !== "--format" || args[3] !== "{{.Id}}" ||
+      !["nodarc:local", pinned].includes(args[4])) process.exit(17);
+  console.log(mode === "invalid-resolved-image" ? "moving:tag" :
+    mode === "mismatched-resolved-image" ? "sha256:" + "b".repeat(64) : pinned);
+  process.exit(0);
+}
 if (args[0] === "ps") {
   if (mode === "running" || (mode === "restarted" && fs.readFileSync(process.env.FIXTURE_LOG, "utf8")
-      .trim().split("\n").map(JSON.parse).some(a => a[0] === "run"))) console.log("synthetic-writer");
+      .trim().split("\n").map(JSON.parse).some(a => a[2] === "run"))) console.log("synthetic-writer");
   process.exit(0);
 }
 if (args[0] === "volume" && args[1] === "create" && args.length === 2) { console.log("generated-restore-volume"); process.exit(0); }
 if (args[0] !== "run") process.exit(9);
-if (!args.includes("--pull=never") || !args.includes("none") || !args.includes("--entrypoint") || (!args.includes("nodarc:local") && !args.includes(pinned))) process.exit(10);
+if (!args.includes("--pull=never") || !args.includes("none") || !args.includes("--entrypoint") || args.includes("nodarc:local") || args[args.indexOf("--entrypoint") + 2] !== pinned) process.exit(10);
 const mount = args[args.indexOf("--mount") + 1];
 let result;
 if (mount === "type=volume,src=existing-volume,dst=/data,readonly,volume-nocopy") {
@@ -75,14 +95,27 @@ if (mount === "type=volume,src=existing-volume,dst=/data,readonly,volume-nocopy"
 process.exit(result.status ?? 15);
 `);
   await chmod(fakeDocker, 0o700);
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: root, FIXTURE_LOG: log, FIXTURE_SOURCE: source, FIXTURE_TARGET: target };
-  const runWithKeySource = (keySource, mode, ...args) => spawnSync("sh", [script, ...args], {
-    env: { ...env, FIXTURE_MODE: mode, CORTEX_SNAPSHOT_KEY_SOURCE: keySource, CORTEX_DATA_KEY: "synthetic-external-secret" },
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: root, FIXTURE_LOG: log, FIXTURE_SOURCE: source, FIXTURE_TARGET: target,
+    FIXTURE_SOCKET: "unix:///fixture.sock" };
+  const invoke = (keySource, mode, overrides, ...args) => spawnSync("sh", [script, ...args], {
+    env: { ...env, FIXTURE_MODE: mode, CORTEX_SNAPSHOT_KEY_SOURCE: keySource, CORTEX_DATA_KEY: "synthetic-external-secret", ...overrides },
     encoding: "utf8",
   });
+  const runWithKeySource = (keySource, mode, ...args) => invoke(keySource, mode, {}, ...args);
+  const runWithDockerEnv = (overrides, mode, ...args) => invoke("sidecar", mode, overrides, ...args);
   const run = (...args) => runWithKeySource("sidecar", ...args);
-  const calls = async () => (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
-  return { source, destination, target, files, run, runWithKeySource, calls };
+  const rawCalls = async () => {
+    const bytes = await readFile(log, "utf8").catch(error => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    return bytes.trim().split("\n").filter(Boolean).map(JSON.parse);
+  };
+  const calls = async () => (await rawCalls()).filter(a => a[0] !== "context").map(a => {
+    assert.equal(a[0], "--host");
+    return a.slice(2);
+  });
+  return { source, destination, target, files, run, runWithKeySource, runWithDockerEnv, calls, rawCalls };
 }
 
 test("offline snapshot archives the full named volume and restores to a generated new target", posixOnly, async (t) => {
@@ -92,6 +125,9 @@ test("offline snapshot archives the full named volume and restores to a generate
   const archive = backup.stdout.trim();
   assert.match(archive, /data\.tar\.gz$/u);
   assert.equal((await stat(archive)).mode & 0o777, 0o600);
+  const pinned = "sha256:" + "a".repeat(64);
+  assert.equal((await readFile(join(dirname(archive), "image-id"), "utf8")).trim(), pinned);
+  assert.equal((await stat(join(dirname(archive), "image-id"))).mode & 0o777, 0o600);
   const restore = run("normal", "restore-new", archive);
   assert.equal(restore.status, 0, restore.stderr);
   assert.equal(restore.stdout.trim(), "generated-restore-volume");
@@ -102,6 +138,12 @@ test("offline snapshot archives the full named volume and restores to a generate
   }
   const log = await calls();
   assert.equal(log.filter((args) => args[0] === "run").length, 2);
+  assert.deepEqual(log.filter(args => args[0] === "image"), [
+    ["image", "inspect", "--format", "{{.Id}}", "nodarc:local"],
+    ["image", "inspect", "--format", "{{.Id}}", "nodarc:local"],
+  ]);
+  assert.ok(log.filter(args => args[0] === "run").every(args =>
+    args[args.indexOf("--entrypoint") + 2] === pinned && !args.includes("nodarc:local")));
   assert.deepEqual(log.find((args) => args[0] === "volume" && args[1] === "create"), ["volume", "create"]);
 });
 
@@ -186,7 +228,7 @@ test("image-only backup discovers the stopped app and uses the exact local image
 
 test("container backup rejects unsafe or unavailable sources without touching data", posixOnly, async (t) => {
   const { destination, run, calls } = await fixture(t);
-  for (const mode of ["live-container", "custom-layout", "custom-mounts", "invalid-image", "missing-container", "missing-image", "running"]) {
+  for (const mode of ["live-container", "custom-layout", "custom-mounts", "invalid-image", "missing-container", "missing-image", "invalid-resolved-image", "mismatched-resolved-image", "running"]) {
     const result = run(mode, "backup-container", "cortex", destination);
     assert.notEqual(result.status, 0, mode);
     assert.equal(result.stdout, "");
@@ -204,10 +246,58 @@ test("restore accepts only an explicit immutable local ID and never creates a vo
   for (const ref of ["latest", "sha256:abc", "sha256:" + "A".repeat(64), "repo@sha256:" + "a".repeat(64), "--help"]) {
     assert.notEqual(run("normal", "restore-new", archive, ref).status, 0, ref);
   }
-  assert.notEqual(run("missing-image", "restore-new", archive, "sha256:" + "a".repeat(64)).status, 0);
+  for (const mode of ["missing-image", "invalid-resolved-image", "mismatched-resolved-image"]) {
+    assert.notEqual(run(mode, "restore-new", archive, "sha256:" + "a".repeat(64)).status, 0, mode);
+  }
   assert.ok((await calls()).every(a => !(a[0] === "volume" && a[1] === "create")));
 });
 
+
+test("remote contexts and direct remote hosts fail before any volume or image operation", posixOnly, async t => {
+  const { source, destination, target, runWithDockerEnv, rawCalls, calls } = await fixture(t);
+  const archive = join(destination, "trusted-fixture.tar.gz");
+  assert.equal(spawnSync("tar", ["-C", source, "-czf", archive, "."]).status, 0);
+  for (const [overrides, mode] of [
+    [{ DOCKER_HOST: "tcp://fixture.invalid:2375" }, "normal"],
+    [{ DOCKER_HOST: "ssh://fixture.invalid" }, "normal"],
+    [{ DOCKER_CONTEXT: "chosen-remote" }, "remote-context"],
+  ]) {
+    for (const args of [["backup", "existing-volume", destination],
+      ["backup-container", "cortex", destination], ["restore-new", archive]]) {
+      const result = runWithDockerEnv(overrides, mode, ...args);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /local Unix-socket Docker endpoint/);
+      assert.equal(result.stdout, "");
+    }
+  }
+  assert.ok((await rawCalls()).every(args => args[0] === "context"));
+  assert.deepEqual(await calls(), []);
+  assert.deepEqual(await readdir(destination), ["trusted-fixture.tar.gz"]);
+  assert.deepEqual(await readdir(target), []);
+});
+
+test("a direct rootless socket is pinned; explicit context wins over a conflicting host", posixOnly, async t => {
+  const { destination, runWithDockerEnv, rawCalls, target, files } = await fixture(t);
+  const rootless = "unix:///run/user/1000/docker.sock";
+  const backup = runWithDockerEnv({ DOCKER_HOST: rootless, FIXTURE_SOCKET: rootless }, "normal",
+    "backup", "existing-volume", destination);
+  assert.equal(backup.status, 0, backup.stderr);
+  const first = await rawCalls();
+  assert.ok(first.length && first.every(a => a[0] === "--host" && a[1] === rootless));
+  const archive = backup.stdout.trim();
+  const pinned = (await readFile(join(dirname(archive), "image-id"), "utf8")).trim();
+  const restore = runWithDockerEnv({ DOCKER_CONTEXT: "specified-local", DOCKER_HOST: "tcp://fixture.invalid:2375" },
+    "normal", "restore-new", archive, pinned);
+  assert.equal(restore.status, 0, restore.stderr);
+  const rest = (await rawCalls()).slice(first.length);
+  assert.deepEqual(rest.filter(a => a[0] === "context"), [
+    ["context", "show"],
+    ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "specified-local"],
+  ]);
+  assert.ok(rest.filter(a => a[0] !== "context").every(a => a[0] === "--host" && a[1] === "unix:///fixture.sock"));
+  assert.deepEqual(rest.find(a => a[2] === "image").slice(2), ["image", "inspect", "--format", "{{.Id}}", pinned]);
+  for (const [path, content] of Object.entries(files)) assert.equal(await readFile(join(target, path), "utf8"), content);
+});
 
 test("a writer observed after the tar step prevents publication even if the archive is valid", posixOnly, async (t) => {
   const { destination, run, calls } = await fixture(t);
