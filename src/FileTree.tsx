@@ -37,7 +37,7 @@ import {
   VscTrash,
 } from "react-icons/vsc";
 
-import ContextMenu, { MenuState } from "./ContextMenu";
+import ContextMenu, { MenuAction, MenuState } from "./ContextMenu";
 import { FileRow, UploadItem } from "./api";
 import {
   type ExplorerFileType,
@@ -62,6 +62,20 @@ function navigateRows(event: KeyboardEvent<HTMLElement>) {
   event.preventDefault();
   event.stopPropagation();
   rows[next].focus();
+}
+
+type ContextTrigger = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>;
+function isContextKey(event: KeyboardEvent<HTMLElement>) {
+  return !event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey &&
+    (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey));
+}
+function anchoredMenu(event: ContextTrigger, actions: MenuAction[]): MenuState {
+  if ("key" in event) {
+    const trigger = event.currentTarget;
+    const rect = trigger.getBoundingClientRect();
+    return { x: rect.left, y: rect.bottom, actions, keyboardTrigger: trigger };
+  }
+  return { x: event.clientX, y: event.clientY, actions };
 }
 
 const BASE = 8; // left padding of the root level
@@ -564,7 +578,7 @@ const FileTree = memo(
     }
 
     // ----- context menus -----
-    function fileMenu(e: MouseEvent, node: TreeNode, parentPath: string) {
+    function fileMenu(e: ContextTrigger, node: TreeNode, parentPath: string) {
       e.preventDefault();
       e.stopPropagation();
       const f = node.file!;
@@ -659,10 +673,10 @@ const FileTree = memo(
               onClick: () => onDelete([f], f.path),
             },
           ];
-      setMenu({ x: e.clientX, y: e.clientY, actions });
+      setMenu(anchoredMenu(e, actions));
     }
 
-    function folderMenu(e: MouseEvent, folderPath: string, name: string) {
+    function folderMenu(e: ContextTrigger, folderPath: string, name: string) {
       e.preventDefault();
       e.stopPropagation();
       const actions = [
@@ -736,11 +750,12 @@ const FileTree = memo(
             onDelete(descendantsOf(folderPath), `folder "${name}"`),
         },
       ];
-      setMenu({ x: e.clientX, y: e.clientY, actions });
+      setMenu(anchoredMenu(e, actions));
     }
 
-    function rootMenu(e: MouseEvent) {
+    function rootMenu(e: ContextTrigger) {
       e.preventDefault();
+      e.stopPropagation();
       const actions = [
         {
           label: "New File",
@@ -783,7 +798,7 @@ const FileTree = memo(
           },
         },
       ];
-      setMenu({ x: e.clientX, y: e.clientY, actions });
+      setMenu(anchoredMenu(e, actions));
     }
 
     function drop(targetPath: string, raw: string, copy = false) {
@@ -1006,7 +1021,7 @@ const FileTree = memo(
           <VisuallyHidden id={helpId}>
             Use the up and down arrow keys to browse files and folders.
             Home and End move to the first and last visible rows.
-            Press Enter or Space to activate a row.
+            Press Enter or Space to activate a row. Shift+F10 opens its context actions.
           </VisuallyHidden>
           {/* Workspace root folder header */}
           <RowShell depth={0}>
@@ -1015,6 +1030,8 @@ const FileTree = memo(
               type="button"
               data-explorer-row=""
               aria-describedby={helpId}
+              aria-haspopup="menu"
+              aria-keyshortcuts="Shift+F10"
               aria-expanded={rootOpen || filtering}
               aria-disabled={filtering || undefined}
               _focusVisible={ROW_FOCUS}
@@ -1030,6 +1047,9 @@ const FileTree = memo(
               borderRadius="sm"
               onClick={() => !filtering && setRootOpen((o) => !o)}
               onContextMenu={rootMenu}
+              onKeyDown={(event) => {
+                if (isContextKey(event)) rootMenu(event);
+              }}
             >
               <Icon
                 as={VscChevronRight}
@@ -1154,8 +1174,8 @@ type ItemShared = {
   creating: CreateState;
   clipboard: ClipboardState;
   onClickFile: (f: FileRow, e: MouseEvent) => void;
-  onFileMenu: (e: MouseEvent, node: TreeNode, parentPath: string) => void;
-  onFolderMenu: (e: MouseEvent, folderPath: string, name: string) => void;
+  onFileMenu: (e: ContextTrigger, node: TreeNode, parentPath: string) => void;
+  onFolderMenu: (e: ContextTrigger, folderPath: string, name: string) => void;
   onCommitRename: (node: TreeNode, parentPath: string, name: string) => void;
   onCancelEdit: () => void;
   onCommitCreate: (name: string) => void;
@@ -1228,6 +1248,8 @@ function TreeItem(
           data-explorer-row=""
           tabIndex={-1}
           aria-current={isOpen ? "page" : undefined}
+          aria-haspopup="menu"
+          aria-keyshortcuts="Shift+F10"
           _focusVisible={ROW_FOCUS}
           textAlign="left"
           w="full"
@@ -1245,6 +1267,9 @@ function TreeItem(
             e.dataTransfer.effectAllowed = "copyMove";
           }}
           onContextMenu={(e) => onFileMenu(e, node, parentPath)}
+          onKeyDown={(event) => {
+            if (isContextKey(event)) onFileMenu(event, node, parentPath);
+          }}
           pl={`${padL}px`}
           pr={1.5}
           py={0.5}
@@ -1316,6 +1341,8 @@ function TreeItem(
             data-explorer-row=""
             tabIndex={-1}
             aria-expanded={open}
+            aria-haspopup="menu"
+            aria-keyshortcuts="Shift+F10"
             aria-disabled={props.filtering || undefined}
             _focusVisible={ROW_FOCUS}
             textAlign="left"
@@ -1336,6 +1363,9 @@ function TreeItem(
               e.dataTransfer.effectAllowed = "copyMove";
             }}
             onContextMenu={(e) => onFolderMenu(e, folderPath, node.name)}
+            onKeyDown={(event) => {
+              if (isContextKey(event)) onFolderMenu(event, folderPath, node.name);
+            }}
             onDragOver={(e) => {
               e.preventDefault();
               e.stopPropagation();
