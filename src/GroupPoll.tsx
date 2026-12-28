@@ -26,6 +26,8 @@ import { createGroupPoll, voteGroupPoll, withdrawGroupPollVote } from "./api";
 import type { ChatPoll } from "./api";
 import { createMessageDeliveryGuard } from "./chatMessageDelivery";
 import { chatAccessLost } from "./chatSessionScope";
+import { createChatCopyAction } from "./chatCopyAction";
+import { groupPollResults, pollVoteCount } from "./groupPollResults";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 function bounded(value: string, max: number) {
@@ -288,7 +290,22 @@ export function PollCard({
 }) {
   const request = usePollRequest();
   const toast = useToast();
-  const total = poll.options.reduce((sum, o) => sum + o.votes, 0);
+  const results = groupPollResults(question, poll.options);
+  const [copyAction] = useState(createChatCopyAction);
+  const [copying, setCopying] = useState(false);
+  useLayoutEffect(() => {
+    setCopying(false);
+    return () => copyAction.invalidate();
+  }, [copyAction, groupId, messageId]);
+  function copyResults() {
+    if (!enabled) return;
+    void copyAction.copy(results.copyText, () => navigator.clipboard, phase => {
+      setCopying(phase === "pending");
+      if (phase === "copied") toast({ title: "Poll results copied", status: "success", duration: 1500 });
+      if (phase === "failed") toast({ title: "Could not copy poll results",
+        description: "Select the results and copy them manually.", status: "error", duration: 3500 });
+    });
+  }
   async function choose(position: number | null) {
     if (!enabled || poll.my_choice === position) return;
     const op = request.start();
@@ -330,7 +347,7 @@ export function PollCard({
         role="group"
         aria-label="Poll options"
       >
-        {poll.options.map((option) => (
+        {results.rows.map((option) => (
           <Button
             key={option.position}
             type="button"
@@ -350,21 +367,38 @@ export function PollCard({
             color="inherit"
             borderColor="currentColor"
           >
-            <Text as="span" textAlign="left" overflowWrap="anywhere">
-              {poll.my_choice === option.position ? "✓ " : ""}
-              {option.label}
-            </Text>
-            <Text as="span" flexShrink={0}>
-              {option.votes}
-            </Text>
+            <VStack as="span" align="stretch" spacing={1} w="full" minW={0}>
+              <HStack as="span" align="start" justify="space-between" gap={2}>
+                <Text as="span" flex={1} minW={0} textAlign="left" overflowWrap="anywhere">
+                  {poll.my_choice === option.position ? "✓ " : ""}
+                  {option.label}
+                  {option.lead && <Text as="span" display="block" fontSize="xs" fontWeight="normal">
+                    {option.lead}
+                  </Text>}
+                </Text>
+                <Box as="span" flexShrink={0} textAlign="right" fontSize="xs" sx={{ fontVariantNumeric: "tabular-nums" }}>
+                  <Text as="span" display="block">{pollVoteCount(option.votes)}</Text>
+                  {option.shareLabel != null && <Text as="span" display="block">{option.shareLabel}</Text>}
+                </Box>
+              </HStack>
+              <Box as="span" display="block" aria-hidden="true" w="full" h="5px"
+                border="1px solid" borderColor="currentColor" borderRadius="full" overflow="hidden">
+                <Box as="span" display="block" h="full" w={`${option.share}%`} bg="currentColor" />
+              </Box>
+            </VStack>
           </Button>
         ))}
       </VStack>
       <HStack mt={2} align="center" justify="space-between" flexWrap="wrap">
         <Text fontSize="xs" opacity={0.85} role="status">
-          {total} {total === 1 ? "vote" : "votes"} ·{" "}
+          {results.totalLabel} ·{" "}
           {poll.my_choice == null ? "Choose one" : "You can change or withdraw your vote"}
         </Text>
+        <Button type="button" size="xs" variant="ghost" minH={{base:"44px",md:"24px"}}
+          color="inherit" isDisabled={!enabled} aria-busy={copying}
+          aria-disabled={!enabled || copying} onClick={copyResults}>
+          Copy poll results
+        </Button>
         {poll.my_choice != null && <Button type="button" size="xs" variant="ghost"
           minH={{base:"44px",md:"24px"}} color="inherit"
           isDisabled={!enabled || request.busy}
