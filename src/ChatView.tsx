@@ -62,7 +62,7 @@ import ReactMarkdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { createChatAttachmentBatch } from "./chatAttachmentBatch";
-import { createConversationClearGuard, createMessageDeliveryGuard } from "./chatMessageDelivery";
+import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import ChatAvatar from "./ChatAvatar";
 import ConversationSearch from "./ConversationSearch";
@@ -807,7 +807,10 @@ function ChatSession({
     setDirectTransferOpen(open);
   }, []);
   const [messageDelivery] = useState(createMessageDeliveryGuard);
-  const [messageNotice, setMessageNotice] = useState<"unconfirmed" | "checking" | "failed" | "review" | null>(null);
+  // Edit-specific 403/404 may mean a missing/refused message, not loss of
+  // access to the entire conversation. A scoped read resolves that boundary.
+  const [editDelivery] = useState(() => createMessageDeliveryGuard([400, 401, 413]));
+  const [messageNotice, setMessageNotice] = useState<"unconfirmed" | "refused" | "checking" | "failed" | "review" | null>(null);
   const messageLocked = messageNotice != null && messageNotice !== "review";
   const [replyId, setReplyId] = useState<number | null>(null);
   const [replyUncertain, setReplyUncertain] = useState(false);
@@ -855,6 +858,9 @@ function ChatSession({
     "checking-permission" | "permission-unknown" | "refused" | null>(null);
   const clearLocked = clearNotice != null && clearNotice !== "review" && clearNotice !== "refused";
   const [confirmDel, setConfirmDel] = useState<number | null>(null);
+  const [deleteDelivery] = useState(() => createMessageDeliveryGuard([400, 401, 413]));
+  const [deleteNotice, setDeleteNotice] = useState<"pending" | "unconfirmed" | "refused" | "checking" | "failed" | "review" | null>(null);
+  const deleteLocked = deleteNotice != null && deleteNotice !== "review";
   const [editing, setEditing] = useState<number | null>(null);
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -1154,11 +1160,17 @@ function ChatSession({
 
   async function refreshUnconfirmedMessage() {
     const origin = tools.current;
-    if (!origin || !active.current || messageDelivery.phase !== "unconfirmed") return;
+    const delivery = editing != null ? editDelivery : messageDelivery;
+    if (!origin || !active.current || delivery.phase !== "unconfirmed") return;
     setMessageNotice("checking");
-    const fresh = await messageDelivery.refresh(async () => {
+    const fresh = await delivery.refresh(async () => {
       readFence.current.invalidate();
-      return await load() && active.current && tools.current === origin;
+      // A potentially saved edit can leave older pages with stale message text.
+      // Do not make old rows disappear if the scoped review fails.
+      return discardHistoryAfterFreshRead(
+        load, () => active.current && tools.current === origin,
+        () => { if (editing != null) invalidateExtras(); },
+      );
     });
     if (active.current && tools.current === origin) setMessageNotice(fresh ? "review" : "failed");
   }
@@ -1172,7 +1184,8 @@ function ChatSession({
   async function send() {
     const attText = pends.map((p) => p.markdown).join("\n");
     const text = [draft.trim(), attText].filter(Boolean).join("\n");
-    if (attachmentBatch.busy || uploadStep || !active.current || directTransferVisible.current || !text || messageDelivery.phase !== "ready" || sendingRef.current || refreshingReplyRef.current || !canSend || replyUncertain) return;
+    if (attachmentBatch.busy || uploadStep || !active.current || directTransferVisible.current || !text ||
+        messageDelivery.phase !== "ready" || editDelivery.phase !== "ready" || sendingRef.current || refreshingReplyRef.current || !canSend || replyUncertain) return;
     sendingRef.current = true;
     // The dispatch is deliberate. Do this before awaiting I/O so a pane
     // change while acknowledgement is pending cannot restore a duplicate.
@@ -1181,8 +1194,27 @@ function ChatSession({
     setSending(true);
     try {
       if (editing != null) {
-        if (target.kind === "group") await api.editWorkspaceChat(editing, text);
-        else await api.editDm(editing, text);
+        const origin = tools.current;
+        if (!origin || !timelineIds.has(editing) || deleteDelivery.phase !== "ready" || clearDelivery.phase !== "ready") return;
+        let refused = false;
+        const result = await editDelivery.post(async () => {
+          try {
+            if (target.kind === "group") await api.editWorkspaceChat(editing, text, origin.scope.signal);
+            else await api.editDm(editing, text, origin.scope.signal);
+          } catch (e) {
+            const status = e && typeof e === "object" && "status" in e ? e.status : null;
+            refused = status === 403 || status === 404;
+            throw e;
+          }
+        });
+        if (!active.current || tools.current !== origin) return;
+        if (result !== "sent") {
+          if (result === "unconfirmed") {
+            readFence.current.invalidate();
+            setMessageNotice(refused ? "refused" : "unconfirmed");
+          }
+          return;
+        }
       } else if (replyId != null) {
         const t = tools.current;
         if (!t) return;
@@ -1250,7 +1282,10 @@ function ChatSession({
   }
 
   function startEdit(m: ChatMessage) {
-    if (attachmentBatch.busy || sendingRef.current || m.poll || replyUncertain || messageDelivery.phase !== "ready") return;
+    if (!active.current || !canSend || attachmentBatch.busy || sendingRef.current || m.poll || replyUncertain ||
+        messageDelivery.phase !== "ready" || editDelivery.phase !== "ready" ||
+        deleteDelivery.phase !== "ready" || clearDelivery.phase !== "ready") return;
+    setMessageNotice(null);
     cancelReply();
     draftMode.current = "edit";
     setDraftRetention("empty");
@@ -1262,32 +1297,74 @@ function ChatSession({
   }
 
   function cancelEdit() {
+    if (sendingRef.current || messageDelivery.phase !== "ready" || editDelivery.phase !== "ready") return;
     setEditing(null);
+    setMessageNotice(null);
     restoreOrdinaryDraft();
     setPends([]);
   }
 
   async function doDelete(id: number) {
-    if (!active.current) return;
+    if (!active.current || document.hidden || directTransferVisible.current || !canSend ||
+        sendingRef.current || editing != null || messageDelivery.phase !== "ready" ||
+        deleteDelivery.phase !== "ready" || clearDelivery.phase !== "ready" || !timelineIds.has(id)) return;
+    const origin = tools.current;
+    if (!origin) return;
+    const current = () => active.current && tools.current === origin;
+    let refused = false;
+    const operation = deleteDelivery.post(async () => {
+      try {
+        if (target.kind === "group") await api.deleteWorkspaceChatMsg(id, origin.scope.signal);
+        else await api.deleteDmMsg(id, origin.scope.signal);
+      } catch (e) {
+        const status = e && typeof e === "object" && "status" in e ? e.status : null;
+        refused = status === 403 || status === 404;
+        throw e;
+      }
+    });
+    setDeleteNotice("pending");
     try {
-      if (target.kind === "group") await api.deleteWorkspaceChatMsg(id);
-      else await api.deleteDmMsg(id);
-      if (!active.current) return;
-      // Invalidate pre-delete snapshots, then refresh the surviving thread.
+      const result = await operation;
+      if (!current() || result === "blocked") return;
+      if (result === "unconfirmed") {
+        // A missing receipt or refusal is not evidence the row is still
+        // present; never remove it based on an arbitrary success body.
+        readFence.current.invalidate();
+        setDeleteNotice(refused ? "refused" : "unconfirmed");
+        return;
+      }
+      setDeleteNotice(null);
       readFence.current.invalidate();
-      tools.current?.history.removeConfirmedMessage(id);
-      tools.current?.search.clear();
-      setLiveMessages((prev) => prev.filter((m) => m.id !== id));
-      if (editing === id) cancelEdit();
+      origin.history.removeConfirmedMessage(id);
+      origin.search.clear();
+      setLiveMessages(prev => prev.filter(m => m.id !== id));
       void load();
     } catch (e) {
-      if (!active.current) return;
-      toast({
-        title: e instanceof Error ? e.message : "Couldn't delete",
-        status: "error",
-        duration: 3000,
-      });
+      if (!current()) return;
+      if (e && typeof e === "object" && "status" in e && e.status === 401) {
+        active.current = false;
+        readFence.current.invalidate();
+        onDenied();
+        return;
+      }
+      setDeleteNotice(null);
+      toast({title: "Couldn't delete message", status: "error", duration: 3000});
     }
+  }
+
+  async function reviewDeletion() {
+    const origin = tools.current;
+    if (!origin || !active.current || document.hidden || directTransferVisible.current ||
+        deleteDelivery.phase !== "unconfirmed") return;
+    setDeleteNotice("checking");
+    const fresh = await deleteDelivery.refresh(() => {
+      readFence.current.invalidate();
+      return discardHistoryAfterFreshRead(
+        load, () => active.current && tools.current === origin,
+        invalidateExtras,
+      );
+    });
+    if (active.current && tools.current === origin) setDeleteNotice(fresh ? "review" : "failed");
   }
 
   async function react(msgId: number, emoji: string) {
@@ -1351,7 +1428,8 @@ function ChatSession({
 
   async function clearThread() {
     if (!active.current || document.hidden || directTransferVisible.current ||
-        !canSend || clearDelivery.phase !== "ready" ||
+        !canSend || clearDelivery.phase !== "ready" || sendingRef.current ||
+        editing != null || messageDelivery.phase !== "ready" || deleteDelivery.phase !== "ready" ||
         (target.kind === "group" && (!canClearGroup || groupId == null))) return;
     const origin = tools.current;
     if (!origin) return;
@@ -1527,7 +1605,7 @@ function ChatSession({
 
   // Detect an in-progress "@mention" ending at the caret so we can autocomplete.
   function onDraftChange(e: ChangeEvent<HTMLTextAreaElement>) {
-    if (messageDelivery.phase !== "ready" || sendingRef.current) return;
+    if (messageDelivery.phase !== "ready" || editDelivery.phase !== "ready" || sendingRef.current) return;
     if (messageNotice === "review") setMessageNotice(null);
     const v = e.target.value;
     assignDraft(v);
@@ -1779,7 +1857,7 @@ function ChatSession({
               flexShrink={0}
               _hover={{ bg: "surface.hover", color: "state.bad" }}
               visibility={canClear && messages.length > 0 ? "visible" : "hidden"}
-              isDisabled={!canClear || !canSend || clearLocked || messages.length === 0}
+              isDisabled={!canClear || !canSend || clearLocked || deleteLocked || messageLocked || sending || editing != null || messages.length === 0}
               onClick={() => {
                 if (active.current && clearDelivery.requestConfirmation()) setConfirmClear(true);
               }}
@@ -1806,6 +1884,21 @@ function ChatSession({
             <Button type="button" size="sm" isLoading={clearNotice === "checking" || clearNotice === "checking-permission"}
               onClick={() => { void refreshUnconfirmedClear(); }}>Review conversation</Button>
           )}
+        </Flex>
+      )}
+      {deleteNotice && (
+        <Flex align="center" gap={2} px={4} py={2} flexWrap="wrap">
+          <Text role="status" fontSize="sm" flex="1" minW="160px">
+            {deleteNotice === "pending" ? "Deleting message…" :
+              deleteNotice === "refused" ? "The delete was refused. Review the conversation to check the message and your access." :
+                deleteNotice === "checking" ? "Checking current conversation…" :
+                  deleteNotice === "failed" ? "Could not review the message deletion. Refresh to check its current state." :
+                    deleteNotice === "review" ? "Conversation refreshed. Check whether the message is still present; reload older messages if needed." :
+                      "Message deletion was not confirmed. It may already have happened. Review before deleting again."}
+          </Text>
+          {deleteNotice === "review" ? <Button type="button" size="sm" onClick={() => setDeleteNotice(null)}>Dismiss</Button> :
+            deleteNotice !== "pending" && <Button type="button" size="sm" isLoading={deleteNotice === "checking"}
+              onClick={() => { void reviewDeletion(); }}>Review deletion</Button>}
         </Flex>
       )}
       {authorized && reactionVisible && !directTransferOpen && (reactionReviewNeeded || reactionNotice === "fresh") && (
@@ -1903,7 +1996,7 @@ function ChatSession({
                           variant="ghost"
                           color="ink.subtle"
                           _hover={{ color: "ink.base", bg: "surface.hover" }}
-                          isDisabled={!!uploadStep}
+                          isDisabled={!!uploadStep || sending || messageLocked || deleteLocked || clearLocked}
                           onClick={() => startEdit(m)}
                         />}
                         <IconButton
@@ -1913,6 +2006,7 @@ function ChatSession({
                           variant="ghost"
                           color="ink.subtle"
                           _hover={{ color: "state.bad", bg: "surface.hover" }}
+                          isDisabled={sending || editing != null || messageLocked || deleteLocked || clearLocked}
                           onClick={() => setConfirmDel(m.id)}
                         />
                       </>
@@ -2227,12 +2321,18 @@ function ChatSession({
         )}
       </Flex>
 
-      {messageNotice && editing == null && replyId == null && (
+      {messageNotice && replyId == null && (
         <Flex align="center" gap={2} px={4} py={2} flexWrap="wrap">
           <Text role="status" fontSize="sm" flex="1" minW="160px">
-            {messageNotice === "review" ? "Conversation refreshed. Check whether your message appeared before sending it again."
-              : messageNotice === "failed" ? "Could not refresh this conversation. Your message may already have been sent."
-              : "Message delivery was not confirmed. Refresh this conversation before sending again."}
+            {editing != null
+              ? (messageNotice === "review" ? "Conversation refreshed. Check whether your edit is already present before saving again; reload older messages if needed."
+                : messageNotice === "failed" ? "Could not refresh this conversation. Check the message before saving your edit again."
+                : messageNotice === "refused" ? "The edit was refused. Refresh the conversation to check the message and your access."
+                : messageNotice === "checking" ? "Checking the current message…"
+                : "Saving the edit was not confirmed. Refresh this conversation before saving again.")
+              : (messageNotice === "review" ? "Conversation refreshed. Check whether your message appeared before sending it again."
+                : messageNotice === "failed" ? "Could not refresh this conversation. Your message may already have been sent."
+                : "Message delivery was not confirmed. Refresh this conversation before sending again.")}
           </Text>
           {messageLocked && <Button type="button" size="sm" isLoading={messageNotice === "checking"}
             onClick={() => { void refreshUnconfirmedMessage(); }}>Refresh conversation</Button>}
@@ -2262,7 +2362,9 @@ function ChatSession({
         >
           <Icon as={LuPencil} color="ink.muted" fontSize="xs" />
           <Text fontSize="xs" color="ink.muted" flex={1}>
-            Editing message · press Esc to cancel
+            {messageLocked || sending ? "Editing message" : timelineIds.has(editing)
+              ? "Editing message · press Esc to cancel"
+              : "Message is not loaded. Reload older messages or cancel."}
           </Text>
           <IconButton
             aria-label="Cancel edit"
@@ -2270,6 +2372,7 @@ function ChatSession({
             size="xs"
             variant="ghost"
             color="ink.muted"
+            isDisabled={messageLocked || sending}
             onClick={cancelEdit}
           />
         </Flex>
@@ -2509,7 +2612,7 @@ function ChatSession({
             />
             <EmojiInput disabled={!canSend || sending || messageLocked}
               onPick={(e) => {
-                if (sendingRef.current || messageDelivery.phase !== "ready") return;
+                if (sendingRef.current || messageDelivery.phase !== "ready" || editDelivery.phase !== "ready") return;
                 assignDraft(draftValue.current + e);
                 requestAnimationFrame(() => {
                   inputRef.current?.focus();
@@ -2599,7 +2702,8 @@ function ChatSession({
               isLoading={sending}
               // Attachments alone (no typed text) are a valid message — only
               // disable when there's neither text nor staged attachments.
-              isDisabled={!!uploadStep || (!draft.trim() && pends.length === 0) || !canSend || messageLocked || replyUncertain}
+              isDisabled={!!uploadStep || (!draft.trim() && pends.length === 0) || !canSend || messageLocked || replyUncertain ||
+                (editing != null && (!timelineIds.has(editing) || deleteLocked || clearLocked))}
             />
           </Flex>
         )}

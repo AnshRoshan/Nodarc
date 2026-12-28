@@ -1,6 +1,6 @@
 // Typed client for the AuthPad backend. Same-origin; relies on the HttpOnly
 // session cookie set at login.
-import { acceptConversationClearResponse, requireMessageAcknowledgment, requirePollAcknowledgment } from "./chatMessageDelivery";
+import { acceptConversationClearResponse, acceptMessageDeleteResponse, requireMessageAcknowledgment, requirePollAcknowledgment } from "./chatMessageDelivery";
 import { encFetch } from "./crypto";
 import { WorkspaceReadError } from "./workspaceReads";
 import { REACTION_PAGE_HEADERS } from "./reactionOverflowController";
@@ -488,11 +488,12 @@ export async function clearGroupChat(groupId: number): Promise<void> {
 export async function editWorkspaceChat(
   id: number,
   body: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await encFetch(`/api/chat/${id}`, { method: "PATCH", body: { body } });
+  requireMessageAcknowledgment(await encFetch(`/api/chat/${id}`, { method: "PATCH", body: { body }, signal }));
 }
-export async function deleteWorkspaceChatMsg(id: number): Promise<void> {
-  await json(await fetch(`/api/chat/${id}`, opts("DELETE")));
+export async function deleteWorkspaceChatMsg(id: number, signal?: AbortSignal): Promise<void> {
+  await acceptMessageDeleteResponse(await fetch(`/api/chat/${id}`, { ...opts("DELETE"), signal }));
 }
 
 // ----- direct messages (org-wide, 1:1; payloads encrypted) -----
@@ -516,11 +517,11 @@ export async function postDm(
 export async function clearDm(withId: number, orgId?: number): Promise<void> {
   await acceptConversationClearResponse(await fetch(dmQ(withId, orgId), opts("DELETE")));
 }
-export async function editDm(id: number, body: string): Promise<void> {
-  await encFetch(`/api/dm/${id}`, { method: "PATCH", body: { body } });
+export async function editDm(id: number, body: string, signal?: AbortSignal): Promise<void> {
+  requireMessageAcknowledgment(await encFetch(`/api/dm/${id}`, { method: "PATCH", body: { body }, signal }));
 }
-export async function deleteDmMsg(id: number): Promise<void> {
-  await json(await fetch(`/api/dm/${id}`, opts("DELETE")));
+export async function deleteDmMsg(id: number, signal?: AbortSignal): Promise<void> {
+  await acceptMessageDeleteResponse(await fetch(`/api/dm/${id}`, { ...opts("DELETE"), signal }));
 }
 
 // ----- presence, typing, reactions -----

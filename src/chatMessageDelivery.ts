@@ -15,12 +15,29 @@ export function requirePollAcknowledgment(value: unknown): { message_id: number 
   return { message_id: id };
 }
 
-// This contract is specific to the two whole-conversation DELETE endpoints.
-// Preserve HTTP status without trusting arbitrary JSON bodies as success.
-export async function acceptConversationClearResponse(response: Response): Promise<void> {
-  if (!response.ok)
-    throw Object.assign(new Error("The conversation clear was refused."), { status: response.status });
+async function acceptDeleteResponse(response: Response, refusal: string): Promise<void> {
+  if (!response.ok) throw Object.assign(new Error(refusal), { status: response.status });
   requireMessageAcknowledgment(await response.json());
+}
+
+// Preserve HTTP status without trusting arbitrary JSON bodies as success.
+export function acceptConversationClearResponse(response: Response): Promise<void> {
+  return acceptDeleteResponse(response, "The conversation clear was refused.");
+}
+
+// A single-message DELETE can report a refusal for an already missing row.
+export function acceptMessageDeleteResponse(response: Response): Promise<void> {
+  return acceptDeleteResponse(response, "The message deletion was refused.");
+}
+
+/** Leave previously loaded history intact if review fails. Only discard old
+ * snapshots after the caller accepts a fresh current conversation read. */
+export async function discardHistoryAfterFreshRead(
+  read: () => Promise<boolean>, isCurrent: () => boolean, discard: () => void,
+): Promise<boolean> {
+  if (!await read() || !isCurrent()) return false;
+  discard();
+  return true;
 }
 
 export function createMessageDeliveryGuard(
