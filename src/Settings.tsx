@@ -32,6 +32,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import {
@@ -179,6 +182,13 @@ const washOf = (token: string, pct = 15) =>
 
 function Settings({ me, desktopNotificationScope, onClose, onUpdated }: Props) {
   const [section, setSection] = useState<Section>("profile");
+  const panelId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // Each section is a different view. Do not carry a long panel's scroll
+    // position into another section or move focus away from its nav button.
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+  }, [section]);
   const isAdmin = me?.role === "admin" || me?.role === "root";
 
   useEffect(() => {
@@ -199,7 +209,12 @@ function Settings({ me, desktopNotificationScope, onClose, onUpdated }: Props) {
       <Flex flex={1} minH={0}>
         <VStack
           as="nav"
+          aria-label="Settings sections"
           w={{ base: "56px", md: "220px" }}
+          minH={0}
+          overflowY="auto"
+          overflowX="hidden"
+          sx={{ scrollbarWidth: "thin", "&::-webkit-scrollbar": { width: "4px" } }}
           spacing={0.5}
           align="stretch"
           p={2}
@@ -222,11 +237,17 @@ function Settings({ me, desktopNotificationScope, onClose, onUpdated }: Props) {
               >
                 <Flex
                   as="button"
+                  type="button"
+                  aria-label={n.label}
+                  aria-current={active ? "page" : undefined}
+                  aria-controls={panelId}
                   position="relative"
+                  flexShrink={0}
+                  _focusVisible={{ outline: "2px solid", outlineColor: "brand.400", outlineOffset: "-2px" }}
                   overflow="hidden"
                   align="center"
                   gap={3}
-                  px={3}
+                  px={{ base: 2, md: 3 }}
                   py={2}
                   borderRadius="md"
                   fontSize="sm"
@@ -266,7 +287,17 @@ function Settings({ me, desktopNotificationScope, onClose, onUpdated }: Props) {
           })}
         </VStack>
 
-        <Box flex={1} minH={0} overflowY="auto" px={{ base: 5, md: 10 }} py={8}>
+        <Box
+          ref={panelRef}
+          id={panelId}
+          role="region"
+          aria-label={`${SECTION[section].label} settings`}
+          flex={1}
+          minH={0}
+          overflowY="auto"
+          px={{ base: 5, md: 10 }}
+          py={8}
+        >
           <Box maxW="640px">
             <SectionIdentity.Provider value={SECTION[section]}>
               {section === "profile" && (
@@ -298,7 +329,7 @@ function PanelHead({ title, sub }: { title: string; sub: string }) {
       {/* The same 24px hue rule the landing sections use, so a panel says which
           part of the product it belongs to before you read a word. */}
       <Box w="24px" h="2px" borderRadius="full" bg={hue} mb={3} />
-      <Text fontSize="lg" fontWeight={700} letterSpacing="-0.01em">
+      <Text as="h2" fontSize="lg" fontWeight={700} letterSpacing="-0.01em">
         {title}
       </Text>
       <Text fontSize="sm" color="ink.muted" mt={1} lineHeight={1.6}>
@@ -462,6 +493,8 @@ function AppearancePanel() {
           {(["light", "dark"] as const).map((m) => (
             <Button
               key={m}
+              type="button"
+              aria-pressed={colorMode === m}
               size="sm"
               variant={colorMode === m ? "solid" : "outline"}
               colorScheme={colorMode === m ? "brand" : "gray"}
@@ -489,6 +522,10 @@ function AppearancePanel() {
               <Flex
                 key={t.id}
                 as="button"
+                type="button"
+                aria-label={t.label}
+                aria-pressed={active}
+                _focusVisible={{ outline: "2px solid", outlineColor: "brand.400", outlineOffset: "-2px" }}
                 direction="column"
                 textAlign="left"
                 border="1px solid"
@@ -595,6 +632,7 @@ function ToggleRow({
         </Box>
       </HStack>
       <Switch
+        aria-label={label}
         isChecked={checked}
         onChange={onChange}
         colorScheme="brand"
@@ -687,12 +725,14 @@ function EditorPanel() {
               <Button
                 size="xs"
                 variant="outline"
+                aria-label="Decrease editor font size"
                 onClick={() => setSize(prefs.fontSize - 1)}
               >
                 −
               </Button>
               <Text
                 minW="48px"
+                aria-live="polite"
                 textAlign="center"
                 sx={{ fontVariantNumeric: "tabular-nums" }}
               >
@@ -701,6 +741,7 @@ function EditorPanel() {
               <Button
                 size="xs"
                 variant="outline"
+                aria-label="Increase editor font size"
                 onClick={() => setSize(prefs.fontSize + 1)}
               >
                 +
@@ -1162,6 +1203,7 @@ function NotificationsPanel({ desktopNotificationScope }: { desktopNotificationS
               </Text>
             </Box>
             <Switch
+              aria-label="In-app notifications"
               isChecked={prefs.inApp && !silent}
               isDisabled={silent}
               onChange={() => toggle("inApp")}
@@ -1187,6 +1229,7 @@ function NotificationsPanel({ desktopNotificationScope }: { desktopNotificationS
               </Text>
             </Box>
             <Switch
+              aria-label="Notification sound"
               isChecked={prefs.sound && !silent}
               isDisabled={silent}
               onChange={() => toggle("sound")}
