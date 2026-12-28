@@ -15,7 +15,9 @@
 //! Those two are excluded; everything else is compared exactly. The one
 //! intentional non-additive change, migration 45, pins the new session table
 //! independently while retaining the historical fingerprints for all other
-//! objects and data.
+//! objects and data. Migration 46 appends one default-empty column to groups;
+//! its exact DDL, column shape and empty values are checked independently,
+//! and only that suffix/column is removed from the historical projections.
 
 use anyhow::Result;
 use rustpad_server::{
@@ -148,6 +150,19 @@ fn session_schema_object(kind: &str, name: &str) -> bool {
     SESSION_SCHEMA.iter().any(|&(k, n)| k == kind && n == name)
 }
 
+// Migration 46 changes an existing table instead of adding a new one.
+// SQLite appends this exact suffix at the old closing parenthesis. Remove
+// only the verified addition when reproducing the historical hashes; any
+// other DDL change is still part of those hashes, including the old groups
+// declaration. The complete projection keeps the actual schema and column.
+const GROUP_PURPOSE_DDL_SUFFIX: &str = ", purpose TEXT NOT NULL DEFAULT ''\n    CHECK (length(CAST(purpose AS BLOB)) <= 280\n        AND (scope IN ('org','group') OR purpose = '')))";
+
+fn pre_purpose_group_ddl(ddl: &str) -> String {
+    let prefix = ddl.strip_suffix(GROUP_PURPOSE_DDL_SUFFIX)
+        .expect("migration 46 must append only the exact bounded, default-empty purpose declaration");
+    format!("{prefix})")
+}
+
 fn reply_schema_object(kind: &str, name: &str) -> bool {
     REPLY_SCHEMA.iter().any(|&(k,n)| kind == k && name == n)
 }
@@ -204,8 +219,10 @@ fn row_line(table: &str, columns: &[String]) -> String {
 
 /// Hash every schema object and row. The historical projection omits *only*
 /// the enumerated additive objects and substitutes the pre-45 session DDL
-/// only in the legacy and agent projections. The independent session
-/// partition and complete shape fingerprint the actual DDL and rows.
+/// only in the legacy and agent projections, removing the verified purpose
+/// addition there too. All other group DDL and row bytes remain pinned.
+/// The independent session partition and complete shape retain actual DDL
+/// and rows.
 #[derive(Clone, Copy)]
 enum Projection {
     Legacy,
@@ -265,12 +282,14 @@ async fn fingerprint(db: &Database, projection: Projection) -> Result<String> {
     for (kind, name, sql) in &objects {
         // Normalise line endings: the embedded DDL text depends on how the
         // migration file was checked out, and that is not a fact about storage.
-        let ddl = if matches!(projection, Projection::Legacy | Projection::Agent)
-            && kind == "table" && name == "session"
-        {
+        let historical = matches!(projection, Projection::Legacy | Projection::Agent);
+        let actual_ddl = sql.clone().unwrap_or_default().replace('\r', "");
+        let ddl = if historical && kind == "table" && name == "session" {
             LEGACY_SESSION_DDL.to_owned()
+        } else if historical && kind == "table" && name == "groups" {
+            pre_purpose_group_ddl(&actual_ddl)
         } else {
-            sql.clone().unwrap_or_default().replace('\r', "")
+            actual_ddl
         };
         hasher.update(format!("schema {kind} {name} = {ddl};\n").as_bytes());
     }
@@ -291,7 +310,11 @@ async fn fingerprint(db: &Database, projection: Projection) -> Result<String> {
         ))
         .fetch_all(db.read_only())
         .await?;
-        let columns: Vec<String> = columns.into_iter().map(|(name,)| name).collect();
+        let mut columns: Vec<String> = columns.into_iter().map(|(name,)| name).collect();
+        if matches!(projection, Projection::Legacy | Projection::Agent) && name == "groups" {
+            assert_eq!(columns.pop().as_deref(), Some("purpose"),
+                "migration 46 may remove only its appended purpose column from the historical row projection");
+        }
         let rows: Vec<String> = sqlx::query_scalar(&row_line(name, &columns))
             .fetch_all(db.read_only())
             .await?;
@@ -344,6 +367,18 @@ async fn laid_out(with_registry: bool) -> Result<Fingerprints> {
     assert_eq!(db.table_rows("group_message_pin").await?, 0, "ordinary storage never pins a message");
     assert_eq!(db.table_rows("group_invitation").await?, 0, "ordinary actions do not invite accounts");
     assert_eq!(db.table_rows("session").await?, 0, "ordinary storage must not create sessions");
+    // Check the one purpose column independently before reconstructing older
+    // projections; neither a nonempty default nor a changed column shape may
+    // disappear behind the normalization.
+    let purpose_shape: (i64, String, i64, Option<String>, i64) = sqlx::query_as(
+        "SELECT cid, type, \"notnull\", dflt_value, pk FROM pragma_table_info('groups') WHERE name='purpose'"
+    ).fetch_one(db.read_only()).await?;
+    assert_eq!(purpose_shape, (6, "TEXT".to_owned(), 1, Some("''".to_owned()), 0),
+        "migration 46 must append exactly one default-empty purpose column");
+    let nonempty_purpose: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM groups WHERE typeof(purpose) != 'text' OR purpose != ''"
+    ).fetch_one(db.read_only()).await?;
+    assert_eq!(nonempty_purpose, 0, "ordinary storage must not implicitly set a group purpose");
     let sum = Fingerprints {
         legacy: fingerprint(&db, Projection::Legacy).await?,
         agent: fingerprint(&db, Projection::Agent).await?,

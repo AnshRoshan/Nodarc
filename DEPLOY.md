@@ -111,6 +111,11 @@ another's rows, so the server refuses the mismatch and names the organizations i
 the way. **Data → Export everything** remains the artifact for a whole-instance
 restore, and it is the one to export for in-app portable backups.
 
+An export containing a nonempty group purpose uses portable archive format 5.
+Restore it with a build that supports that format: earlier readers supporting
+only formats 1–4 reject it rather than silently dropping the purpose. Exports
+with no group purposes keep their previous format and compatibility.
+
 ### What deleting an organization destroys
 
 With `BLOB_BACKEND=fs`, new binary file contents and chat attachments are sealed

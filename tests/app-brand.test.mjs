@@ -41,6 +41,13 @@ test("shown export filenames and new authenticator enrollment are rebranded with
   assert.match(owner, /nodarc-export-YYYY-MM-DD\.zip/);
   assert.match(backend, /nodarc-export\.zip/);
   assert.match(backend, /nodarc-org-export\.zip/);
-  assert.match(backend, /"cortex_export": group_pins::archive_version/);
+  // Both export variants retain the same on-wire identifier. The purpose
+  // wrapper is intentionally the only new version layer; old purpose-free
+  // archives continue through the original pin/reply/poll version chain.
+  assert.equal([...backend.matchAll(/"cortex_export": group_purpose::archive_version\(&tables_obj\)/g)].length, 2);
+  assert.match(backend, /group_purpose::valid_archive_tables\(&mut manifest\)/);
+  const purpose = read("../rustpad-server/src/workspace/group_purpose.rs");
+  assert.match(purpose, /group_pins::archive_version\(tables\)/);
+  assert.match(purpose, /group_pins::valid_archive_tables\(manifest\)/);
   assert.match(read("../rustpad-server/src/auth.rs"), /TOTP_ISSUER: &str = "Nodarc"/);
 });
