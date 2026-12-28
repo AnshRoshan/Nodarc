@@ -1,4 +1,6 @@
 /target
+/rustpad-server/target/
+/rustpad-wasm/target/
 pkg
 
 node_modules
@@ -8,27 +10,51 @@ dist
 
 .vscode
 
-# Backend-only secrets — never commit keys, the DB, or any local seed leftover
+# Local environment and key material. Explicitly public examples must contain
+# placeholders only, never real credentials.
 seed_users.json
 .env
+.env.*
+.envrc
+!**/.env.example
+!**/.env.sample
+!**/.env.template
+*.key
+*.pem
+*.p12
+*.pfx
+
+# SQLite databases, journals and data-key sidecars (see DEPLOY.md).
 *.db
 *.db-journal
 *.db-wal
-graphify-out/
-
-# Local-only notes/scratch kept out of the public repo (docs, documentation, etc.)
-archive/
-
-# Local tool state (SQLite DB + sessions) — never commit
-.freebuff/
 *.db-shm
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 
-# Local UI mockup scratch (Vite scaffolds) — never commit
+# Known local data layouts and exported backup artifacts.
+/data/
+/blobs/
+/orgs/
+/rustpad-server/data/
+/rustpad-server/blobs/
+/rustpad-server/orgs/
+/nodarc-backups/
+cortex-volume.*/
+data.tar.gz
+data.tar.gz.part
+nodarc-export*.zip
+nodarc-org-*.zip
+
+# Local tool state, notes, mockup scratch and agent worktree checkouts.
+graphify-out/
+archive/
+.freebuff/
 REASERCH/
-
-# Agent worktree checkouts and their build caches.
 .qoder/
-
-# The data-key sidecar next to a database (see DEPLOY.md). Losing it makes sealed
-# columns unreadable; committing it would publish the key.
-*.key
