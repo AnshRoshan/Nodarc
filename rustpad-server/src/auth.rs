@@ -94,17 +94,6 @@ pub fn verify_totp(secret_b32: &str, email: &str, code: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Break-glass: if OWNER_2FA_RESET is set on the host, clear 2FA on all owner
-/// accounts at boot so a lost authenticator can't permanently lock out the owner.
-pub async fn maybe_break_glass_owner_2fa(db: &Database) {
-    if std::env::var("OWNER_2FA_RESET").is_ok() {
-        match db.clear_totp_for_roots().await {
-            Ok(n) => warn!("OWNER_2FA_RESET set: cleared 2FA on {n} owner account(s)"),
-            Err(e) => warn!("OWNER_2FA_RESET: could not clear owner 2FA: {e}"),
-        }
-    }
-}
-
 /// In-memory login brute-force throttle: after `LOGIN_MAX_FAILS` failed attempts
 /// from one client key (IP) inside `LOGIN_WINDOW_SECS`, further attempts are
 /// rejected with 429 until the window rolls over. A successful login clears the

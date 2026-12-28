@@ -2,10 +2,49 @@ use rustpad_server::{
     auth, database::Database, databases::Databases, licence, server, ServerConfig,
 };
 
+mod owner_recovery;
+
 #[tokio::main]
 async fn main() {
+    // Maintenance requires a flag explicitly passed to this process, not a
+    // persisted .env file that Docker's entrypoint cannot see before Caddy.
+    let owner_recovery_flag = std::env::var("OWNER_2FA_RESET");
     dotenv::dotenv().ok();
     pretty_env_logger::init();
+
+    // Explicit one-shot host maintenance. Run before any normal startup
+    // initialization or listeners. In particular, a present but false flag
+    // must never disable an owner's second factor.
+    match owner_recovery_flag {
+        Ok(flag) if flag == "1" => {
+            let uri = match std::env::var("SQLITE_URI") {
+                Ok(uri) => uri,
+                Err(std::env::VarError::NotPresent) => String::from("sqlite://authpad.db"),
+                Err(_) => {
+                    log::error!("owner recovery requires a valid SQLite URI");
+                    std::process::exit(2);
+                }
+            };
+            match owner_recovery::reset(&uri).await {
+                Ok(count) => {
+                    log::warn!("owner recovery completed: cleared 2FA and sessions for {count} owner account(s)");
+                    return;
+                }
+                Err(_) => {
+                    // The URI and SQLite errors can include private paths or
+                    // other configuration. Never print them during recovery.
+                    log::error!("owner recovery failed: confirm the stopped, existing database and matching reviewed image");
+                    std::process::exit(2);
+                }
+            }
+        }
+        Ok(flag) if flag.is_empty() || flag == "0" => {}
+        Err(std::env::VarError::NotPresent) => {}
+        _ => {
+            log::error!("OWNER_2FA_RESET must be unset, empty, 0, or exactly 1");
+            std::process::exit(2);
+        }
+    }
 
     // Plan claims are verified once at boot. Whether they mean anything at all is
     // decided by the presence of a public key, so a self-hosted install with no
@@ -88,10 +127,6 @@ async fn main() {
         log::error!("owner initialization failed: {e}");
         std::process::exit(2);
     }
-
-    // Break-glass: set OWNER_2FA_RESET=1 on the host to clear the owner's 2FA if
-    // the authenticator device is ever lost. Only the owner controls the host.
-    auth::maybe_break_glass_owner_2fa(&database).await;
 
     let config = ServerConfig {
         expiry_days: std::env::var("EXPIRY_DAYS")
