@@ -69,6 +69,7 @@ import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
 import ConversationSearch from "./ConversationSearch";
+import ReplyOriginalDialog, { type ReplyOriginalReference } from "./ReplyOriginalDialog";
 import ReactionOverflow from "./ReactionOverflow";
 import type { ChatDraftBank, ChatDraftLease, DraftRetention } from "./chatDraftBank";
 import { createReactionMutationGuard } from "./reactionMutationGuard";
@@ -780,6 +781,7 @@ function ChatSession({
   const wall = wallDef;
   const [liveMessages, setLiveMessages] = useState<ChatMessage[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [originalReply, setOriginalReply] = useState<ReplyOriginalReference | null>(null);
   const [directTransferOpen, setDirectTransferOpen] = useState(false);
   const directTransferVisible = useRef(false);
   const onDirectTransferOpen = useCallback((open: boolean) => {
@@ -967,6 +969,19 @@ function ChatSession({
   const reactionLifetime = tools.current?.scope;
   const messages = useMemo(() => [...(history?.older ?? []), ...liveMessages], [history?.older, liveMessages]);
   const timelineIds = useMemo(() => new Set(messages.map(m => m.id)), [messages]);
+  // A reply's parent metadata is admitted only while that same reply is in
+  // the current scoped timeline. Do not keep a captured ID after removal.
+  const currentReplyRows = useRef(messages);
+  currentReplyRows.current = messages;
+  const originalAdmitted = useCallback((reference: ReplyOriginalReference) =>
+    currentReplyRows.current.some(row => row.id === reference.replyId && replyParentId(row) === reference.parentId), []);
+  const showOriginalDialog = !!originalReply && !!reactionLifetime && canSend && originalAdmitted(originalReply);
+  useLayoutEffect(() => {
+    if (originalReply && !showOriginalDialog) {
+      setOriginalReply(null);
+      setSearchOpen(false);
+    }
+  }, [originalReply, showOriginalDialog]);
   const actorId = members.find(m => m.email === me.email)?.id;
   const pinScope = targetKind === "group" && chatGroupId != null &&
     (groupScope === "group" || groupScope === "org") && (me.role === "root" || actorId != null)
@@ -977,6 +992,7 @@ function ChatSession({
     stopAttachments();
     if (voice.current) abandonRecording();
     tools.current?.search.clear();
+    setOriginalReply(null);
     setSearchOpen(false);
   });
   useLayoutEffect(() => {
@@ -1871,6 +1887,7 @@ function ChatSession({
               if (voice.current) abandonRecording();
               pins.close();
               tools.current?.search.clear();
+              setOriginalReply(null);
               setSearchOpen(false);
               onDirectTransferOpen(true);
             }}
@@ -1881,6 +1898,7 @@ function ChatSession({
               stopAttachments();
               if (voice.current) abandonRecording();
               pins.close();
+              setOriginalReply(null);
               setSearchOpen(true);
             }} />
           {/* Always reserve the slot so showing/hiding it never reflows the header. */}
@@ -1957,12 +1975,18 @@ function ChatSession({
         </Flex>
       )}
       <GroupPinsPanel controls={pins} />
-      {searchOpen && <ConversationSearch view={search} context={searchContext}
-        openContext={id => { void tools.current?.searchContext.open(id); }}
-        closeContext={() => { tools.current?.searchContext.clear(); }}
-        submit={term => { void tools.current?.search.submit(term); }}
-        older={() => { void tools.current?.search.continueOlder(); }}
-        close={() => { tools.current?.search.clear(); setSearchOpen(false); }} />}
+      {searchOpen && (originalReply
+        ? showOriginalDialog && reactionLifetime && <ReplyOriginalDialog
+          key={`${originalReply.replyId}:${originalReply.parentId}`}
+          scope={reactionLifetime} reference={originalReply} admitted={originalAdmitted}
+          onDenied={() => { active.current = false; readFence.current.invalidate(); onDenied(); }}
+          onClose={() => { setOriginalReply(null); setSearchOpen(false); }} />
+        : <ConversationSearch view={search} context={searchContext}
+          openContext={id => { void tools.current?.searchContext.open(id); }}
+          closeContext={() => { tools.current?.searchContext.clear(); }}
+          submit={term => { void tools.current?.search.submit(term); }}
+          older={() => { void tools.current?.search.continueOlder(); }}
+          close={() => { tools.current?.search.clear(); setSearchOpen(false); }} />)}
       <Flex flex={1} minH={0} position="relative">
         <Box
           ref={scrollRef as never}
@@ -2297,7 +2321,21 @@ function ChatSession({
                           original?.focus({ preventScroll: true });
                           original?.scrollIntoView({ block: "center" });
                         }}>Reply to message #{parentId}</Button> :
-                        <Text fontSize="xs" color="ink.muted">Reply to message #{parentId}</Text>}
+                        <Button size="xs" variant="link" aria-label={`View original message #${parentId}`}
+                          isDisabled={!canSend || !reactionLifetime}
+                          onClick={() => {
+                            const reference = { replyId: m.id, parentId };
+                            if (!active.current || !canSend || !reactionLifetime || document.hidden ||
+                                directTransferVisible.current || !originalAdmitted(reference)) return;
+                            stopAttachments();
+                            if (voice.current) abandonRecording();
+                            pins.close();
+                            tools.current?.search.clear();
+                            setOriginalReply(reference);
+                            // Share the existing conversation overlay boundary:
+                            // context must not become a live seen/read marker.
+                            setSearchOpen(true);
+                          }}>View original message #{parentId}</Button>}
                     </Box>}
                     <Flex
                       role="group"
