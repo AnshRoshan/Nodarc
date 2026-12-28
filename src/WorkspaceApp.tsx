@@ -71,6 +71,8 @@ import {
 import useLocalStorageState from "use-local-storage-state";
 
 import NewGroupDialog from "./NewGroupDialog";
+import NewProjectDialog from "./NewProjectDialog";
+import { sameProjectScope, type ProjectCreationScope } from "./projectCreationClient";
 import type { CreationScope } from "./groupCreationClient";
 import ActivityBar, { Section, groupLabel } from "./ActivityBar";
 import ChatChannels, { ChatTarget } from "./ChatChannels";
@@ -344,6 +346,7 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
   } | null>(null);
   // New-group dialog (name + visibility layer) and group-members dialog.
   const [groupDraft, setGroupDraft] = useState<CreationScope | null>(null);
+  const [projectDraft, setProjectDraft] = useState<ProjectCreationScope | null>(null);
   const [ownerVisit, setOwnerVisit] = useState<WorkspaceOwnerScope | null>(null);
   const [membershipVisit, setMembershipVisit] = useState<{ group: Group; scope: MembershipScope } | null>(null);
   const [invitationInbox, setInvitationInbox] = useState<{ scope: GroupInvitationInboxScope; incarnation: number } | null>(null);
@@ -363,6 +366,7 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
     setMembershipVisit(null);
     setOwnerVisit(null);
     setGroupDraft(null);
+    setProjectDraft(null);
     invitationIncarnation.current++;
     setInvitationInbox(null);
   }, [orgId, resolvedOrg, me.email, me.role, overviewMember?.id]);
@@ -372,6 +376,9 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
       setOwnerVisit(null);
     }
   }, [ownerVisit, org]);
+  useLayoutEffect(() => {
+    if (projectDraft && !sameProjectScope(projectDraft, org)) setProjectDraft(null);
+  }, [projectDraft, org]);
   const overviewViewer = me.role === "root" ? "root" : overviewMember ? `user:${overviewMember.id}` : "unresolved";
   const overviewOrg =
     (me.role === "root" || overviewMember) &&
@@ -1216,21 +1223,13 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
   function newWorkspaceInGroup(groupId?: number) {
     const gid = groupId ?? activeGroupId;
     if (gid == null) return;
-    setPrompt({
-      title: "New project",
-      label: "Name",
-      cta: "Create",
-      onSubmit: (name) =>
-        run(
-          async () => {
-            const { workspace } = await api.createWsInGroup(gid, name.trim());
-            await loadOrg();
-            selectWorkspace(workspace.id);
-          },
-          undefined,
-          "Project created",
-        ),
-    });
+    const data = orgRef.current;
+    const group = data?.groups.find(g => g.id === gid && g.org_id === overviewOrg);
+    if (!group || overviewOrg == null) return;
+    const scope = { orgId: overviewOrg, actorId: me.role === "root" ? null : overviewMember?.id ?? null,
+      email: me.email, role: me.role, group: { ...group } };
+    if (!sameProjectScope(scope, data)) return;
+    setProjectDraft(scope);
   }
 
   // The selected membership dialog is not the active conversation. Bind it
@@ -2645,6 +2644,15 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
             if (section === "chat") selectGroupChat(id, fresh);
             else selectGroup(id, fresh);
             toast({ title: "Group created", status: "success", duration: 2000 });
+          }} />}
+
+      {projectDraft && projectDraft.orgId === overviewOrg && projectDraft.email === me.email && projectDraft.role === me.role &&
+        projectDraft.actorId === (me.role === "root" ? null : overviewMember?.id ?? null) && sameProjectScope(projectDraft, org) &&
+        <NewProjectDialog key={JSON.stringify(projectDraft)} scope={projectDraft} close={() => setProjectDraft(null)}
+          refresh={loadOrg} select={id => {
+            selectWorkspace(id);
+            showMobileDetail();
+            toast({ title: "Project created", status: "success", duration: 2000 });
           }} />}
 
       {invitationInbox && invitationInbox.incarnation === invitationIncarnation.current &&

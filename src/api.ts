@@ -210,9 +210,10 @@ export async function removeGroupMember(
 export async function createWsInGroup(
   groupId: number,
   name: string,
+  signal?: AbortSignal,
 ): Promise<{ workspace: Workspace }> {
   return json(
-    await fetch(`/api/groups/${groupId}/workspaces`, opts("POST", { name })),
+    await fetch(`/api/groups/${groupId}/workspaces`, { ...opts("POST", { name }), redirect: "error", signal }),
   );
 }
 export async function getWorkspace(id: number, signal?: AbortSignal): Promise<WorkspaceDetail> {
