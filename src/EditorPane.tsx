@@ -31,6 +31,7 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -70,6 +71,24 @@ type Connection = "connected" | "disconnected" | "desynchronized";
 
 // Text files above this size use a read-only preview instead of live OT.
 const LIVE_TEXT_LIMIT = 512 * 1024;
+const TAB_FOCUS = {
+  outline: "2px solid",
+  outlineColor: "brand.400",
+  outlineOffset: "-2px",
+};
+
+// A keyboard-activated close removes its trigger. Return focus to the
+// visible active tab (or a useful empty-editor action) after React commits.
+function restoreTabFocus(root: HTMLElement, focused: number) {
+  const group = root.querySelector('[data-editor-group="' + focused + '"]');
+  const target =
+    group?.querySelector<HTMLButtonElement>('button[data-editor-tab][aria-current="page"]') ??
+    group?.querySelector<HTMLButtonElement>('button[data-editor-tab]') ??
+    root.querySelector<HTMLButtonElement>('button[data-editor-tab][aria-current="page"]') ??
+    root.querySelector<HTMLButtonElement>('button[data-editor-tab]') ??
+    root.querySelector<HTMLButtonElement>('button[data-editor-fallback]');
+  target?.focus();
+}
 
 export type EditorGroupData = { files: FileRow[]; activeFileId: number | null };
 
@@ -618,6 +637,18 @@ function EditorPane(props: EditorPaneProps) {
     defaultValue: 0.5,
   });
   const rowRef = useRef<HTMLDivElement>(null);
+  const restoreAfterClose = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const trigger = restoreAfterClose.current;
+    if (!trigger) return;
+    restoreAfterClose.current = null;
+    // A split group may reuse the trigger DOM node after another group
+    // closes. Move off that close button, but respect any new focus target.
+    if (rowRef.current &&
+        (document.activeElement === document.body || document.activeElement === trigger)) {
+      restoreTabFocus(rowRef.current, props.focused);
+    }
+  });
 
   const handleStatus = useCallback((i: number, info: StatusInfo | null) => {
     setStatuses((prev) => ({ ...prev, [i]: info }));
@@ -651,6 +682,7 @@ function EditorPane(props: EditorPaneProps) {
   if (empty && !props.settingsActive) {
     return (
       <WelcomePane
+        paneRef={rowRef}
         recents={props.recents}
         onOpenFile={props.onOpenFile}
         onSearch={props.onSearch}
@@ -681,6 +713,7 @@ function EditorPane(props: EditorPaneProps) {
               />
             )}
             <Flex
+              data-editor-group={i}
               flex={groups.length === 2 && i === 0 ? `0 0 ${ratio * 100}%` : 1}
               minW={0}
               direction="column"
@@ -696,10 +729,16 @@ function EditorPane(props: EditorPaneProps) {
                 canSplit={groups.length < 2}
                 settingsHere={props.settingsActive && props.focused === i}
                 settingsNode={props.settingsNode}
-                onCloseSettings={props.onCloseSettings}
+                onCloseSettings={(keyboard) => {
+                  restoreAfterClose.current = keyboard ? document.activeElement : null;
+                  props.onCloseSettings();
+                }}
                 onStatus={handleStatus}
                 onSelectTab={(id) => props.onSelectTab(i, id)}
-                onCloseTab={(id) => props.onCloseTab(i, id)}
+                onCloseTab={(id, keyboard) => {
+                  restoreAfterClose.current = keyboard ? document.activeElement : null;
+                  props.onCloseTab(i, id);
+                }}
                 onSplit={() => props.onSplit(i)}
                 onFocus={() => props.onFocusGroup(i)}
                 onTabDropAt={(p, idx) => {
@@ -728,10 +767,12 @@ function EditorPane(props: EditorPaneProps) {
 /** What the editor area shows when nothing is open: a way back into the last
  *  files you touched, and the handful of shortcuts that replace mouse travel. */
 function WelcomePane({
+  paneRef,
   recents,
   onOpenFile,
   onSearch,
 }: {
+  paneRef: React.Ref<HTMLDivElement>;
   recents: FileRow[];
   onOpenFile: (file: FileRow) => void;
   onSearch: () => void;
@@ -739,6 +780,7 @@ function WelcomePane({
   const rows = recents.slice(0, 5);
   return (
     <Flex
+      ref={paneRef}
       flex={1}
       minW={0}
       align="center"
@@ -815,6 +857,8 @@ function WelcomePane({
                   <Flex
                     key={f.id}
                     as="button"
+                    type="button"
+                    data-editor-fallback=""
                     align="center"
                     gap={2.5}
                     w="full"
@@ -870,6 +914,7 @@ function WelcomePane({
           <Box mt={7} className="cx-in">
             <Button
               size="sm"
+              data-editor-fallback=""
               variant="outline"
               leftIcon={<Icon as={VscSearch} />}
               onClick={onSearch}
@@ -916,10 +961,10 @@ type GroupProps = {
   canSplit: boolean;
   settingsHere: boolean;
   settingsNode: ReactNode;
-  onCloseSettings: () => void;
+  onCloseSettings: (keyboard?: boolean) => void;
   onStatus: (index: number, info: StatusInfo | null) => void;
   onSelectTab: (id: number) => void;
-  onCloseTab: (id: number) => void;
+  onCloseTab: (id: number, keyboard?: boolean) => void;
   onSplit: () => void;
   onFocus: () => void;
   onTabDropAt: (payload: DropPayload, atIndex: number) => void;
@@ -960,6 +1005,7 @@ function EditorGroup({
   const [dragActive, setDragActive] = useState(false);
   const [splitHover, setSplitHover] = useState(false);
   const rustpad = useRef<Rustpad>();
+  const tabStripRef = useRef<HTMLDivElement>(null);
 
   // Clear the drag overlay whenever any drag ends (drops stop propagation).
   useEffect(() => {
@@ -1251,18 +1297,25 @@ function EditorGroup({
         bg: previewActive ? "surface.bg" : "surface.hover",
       }}
       transition="background 0.12s var(--cx-ease-soft), color 0.12s, border-color 0.12s"
-      onClick={() => setView("preview")}
+      onClick={() => {
+        onFocus();
+        setView("preview");
+      }}
     >
-      <Icon
-        as={VscOpenPreview}
-        fontSize="14px"
-        flexShrink={0}
-        color="brand.400"
-      />
-      <Text fontSize="13px" whiteSpace="nowrap">
-        Preview
-      </Text>
+      <HStack
+        as="button" type="button" spacing={1.5} h="full"
+        data-editor-tab=""
+        aria-label="Preview"
+        aria-current={previewActive && !settingsHere ? "page" : undefined}
+        _focusVisible={TAB_FOCUS}
+      >
+        <Icon as={VscOpenPreview} fontSize="14px" flexShrink={0} color="brand.400" />
+        <Text as="span" fontSize="13px" whiteSpace="nowrap">Preview</Text>
+      </HStack>
       <Flex
+        as="button"
+        type="button"
+        aria-label="Close preview"
         boxSize="18px"
         borderRadius="4px"
         align="center"
@@ -1271,8 +1324,15 @@ function EditorGroup({
         opacity={previewActive ? 0.9 : 0}
         _groupHover={{ opacity: 0.9 }}
         _hover={{ bg: "surface.hover", opacity: 1 }}
+        _focusVisible={{ ...TAB_FOCUS, opacity: 1 }}
         onClick={(e) => {
           e.stopPropagation();
+          if (e.detail === 0) {
+            // Closing Preview leaves the underlying file tab mounted.
+            tabStripRef.current?.querySelector<HTMLButtonElement>(
+              'button[data-editor-file-id="' + activeFileId + '"]',
+            )?.focus();
+          }
           setPreview(false);
           setView("editor");
         }}
@@ -1373,6 +1433,9 @@ function EditorGroup({
         sx={{ boxShadow: "inset 0 -1px 0 var(--chakra-colors-surface-border)" }}
       >
         <Flex
+          ref={tabStripRef}
+          role="group"
+          aria-label="Open editor tabs"
           align="stretch"
           overflowX="auto"
           flex={1}
@@ -1428,16 +1491,24 @@ function EditorGroup({
                     onSelectTab(f.id);
                   }}
                 >
-                  <Icon
-                    as={fIcon}
-                    color={fColor}
-                    fontSize="14px"
-                    flexShrink={0}
-                  />
-                  <Text fontSize="13px" whiteSpace="nowrap">
-                    {tabName}
-                  </Text>
+                  <HStack
+                    as="button"
+                    type="button"
+                    h="full"
+                    spacing={1.5}
+                    data-editor-tab=""
+                    data-editor-file-id={f.id}
+                    aria-label={f.path}
+                    aria-current={active ? "page" : undefined}
+                    _focusVisible={TAB_FOCUS}
+                  >
+                    <Icon as={fIcon} color={fColor} fontSize="14px" flexShrink={0} />
+                    <Text as="span" fontSize="13px" whiteSpace="nowrap">{tabName}</Text>
+                  </HStack>
                   <Flex
+                    as="button"
+                    type="button"
+                    aria-label={`Close ${f.path}`}
                     boxSize="18px"
                     borderRadius="4px"
                     align="center"
@@ -1446,9 +1517,10 @@ function EditorGroup({
                     opacity={active ? 0.9 : 0}
                     _groupHover={{ opacity: 0.9 }}
                     _hover={{ bg: "surface.hover", opacity: 1 }}
+                    _focusVisible={{ ...TAB_FOCUS, opacity: 1 }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onCloseTab(f.id);
+                      onCloseTab(f.id, e.detail === 0);
                     }}
                   >
                     <Icon as={VscChromeClose} fontSize="13px" />
@@ -1482,6 +1554,11 @@ function EditorGroup({
                 Settings
               </Text>
               <Flex
+                as="button"
+                type="button"
+                data-editor-fallback=""
+                aria-label="Close settings"
+                _focusVisible={TAB_FOCUS}
                 boxSize="18px"
                 borderRadius="4px"
                 align="center"
@@ -1491,7 +1568,7 @@ function EditorGroup({
                 _hover={{ bg: "surface.hover", opacity: 1 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCloseSettings();
+                  onCloseSettings(e.detail === 0);
                 }}
               >
                 <Icon as={VscChromeClose} fontSize="13px" />
@@ -1510,6 +1587,12 @@ function EditorGroup({
         >
           <Tooltip label="Explorer (Ctrl+B)" openDelay={300}>
             <Flex
+              as="button"
+              type="button"
+              aria-label="Toggle explorer"
+              aria-pressed={sidebarOpen}
+              data-editor-fallback=""
+              _focusVisible={TAB_FOCUS}
               boxSize="26px"
               borderRadius="4px"
               align="center"
@@ -1528,6 +1611,10 @@ function EditorGroup({
               openDelay={300}
             >
               <Flex
+                as="button"
+                type="button"
+                aria-label={previewActive ? "Back to editor" : "Open preview tab"}
+                _focusVisible={TAB_FOCUS}
                 boxSize="26px"
                 borderRadius="4px"
                 align="center"
@@ -1539,6 +1626,7 @@ function EditorGroup({
                   color: previewActive ? "brand.400" : "ink.base",
                 }}
                 onClick={() => {
+                  onFocus();
                   if (previewActive) {
                     setView("editor"); // keep the tab, just show the editor
                   } else {
@@ -1555,6 +1643,10 @@ function EditorGroup({
           {canSplit && (
             <Tooltip label="Split editor right" openDelay={300}>
               <Flex
+                as="button"
+                type="button"
+                aria-label="Split editor right"
+                _focusVisible={TAB_FOCUS}
                 boxSize="26px"
                 borderRadius="4px"
                 align="center"
