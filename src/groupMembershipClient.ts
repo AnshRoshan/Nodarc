@@ -89,12 +89,13 @@ export function eligible(snapshot: MembershipSnapshot, action: MembershipAction)
   if (snapshot.detail.group.created_by !== action.expectedOwnerId) return false;
   if (action.kind === "leave") return snapshot.canLeave;
   if (action.kind === "add_all") {
-    const candidates = snapshot.roster.filter(m => m.id !== snapshot.detail.group.created_by &&
-      !snapshot.detail.member_ids.includes(m.id)).map(m => m.id);
-    return snapshot.canManage && candidates.length > 0 &&
-      action.memberIds.length === candidates.length &&
-      new Set(action.memberIds).size === candidates.length &&
-      action.memberIds.every(id => candidates.includes(id));
+    const enrolled = new Set(snapshot.detail.member_ids);
+    const candidates = new Set(snapshot.roster.filter(m => m.id !== snapshot.detail.group.created_by &&
+      !enrolled.has(m.id)).map(m => m.id));
+    return snapshot.canManage && candidates.size > 0 &&
+      action.memberIds.length === candidates.size &&
+      new Set(action.memberIds).size === candidates.size &&
+      action.memberIds.every(id => candidates.has(id));
   }
   if (!snapshot.canManage || action.memberId === action.expectedOwnerId ||
       !snapshot.roster.some(m => m.id === action.memberId)) return false;
@@ -111,7 +112,16 @@ export function membershipAccountLabel(person: Pick<Member, "name" | "email">): 
 }
 
 function reviewedTargetMatches(before: MembershipSnapshot, after: MembershipSnapshot, action: MembershipAction) {
-  if (action.kind === "leave" || action.kind === "add_all") return true;
+  if (action.kind === "leave") return true;
+  if (action.kind === "add_all") {
+    if (before.detail.group.name !== after.detail.group.name || !eligible(before, action)) return false;
+    const previous = new Map(before.roster.map(m => [m.id, m] as const));
+    const current = new Map(after.roster.map(m => [m.id, m] as const));
+    return action.memberIds.every(id => {
+      const a = previous.get(id), b = current.get(id);
+      return !!a && !!b && a.name === b.name && a.email === b.email;
+    });
+  }
   const reviewed = before.roster.find(m => m.id === action.memberId);
   const current = after.roster.find(m => m.id === action.memberId);
   return !!reviewed && !!current && reviewed.email === current.email && reviewed.name === current.name;

@@ -30,6 +30,7 @@ export default function GroupMembershipDialog({
 }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const bulkHeading = useRef<HTMLHeadingElement>(null);
   const live = useRef<AbortController | null>(null);
   const locked = useRef(false);
   const [visibleVisit, setVisibleVisit] = useState<number | null>(null);
@@ -89,7 +90,8 @@ export default function GroupMembershipDialog({
   }
 
   useEffect(() => {
-    if (action) confirmRef.current?.focus();
+    if (action?.kind === "add_all") bulkHeading.current?.focus();
+    else if (action) confirmRef.current?.focus();
   }, [action]);
 
   async function submit() {
@@ -131,6 +133,7 @@ export default function GroupMembershipDialog({
   ) ?? [];
   const ownerId = snapshot?.detail.group.created_by;
   const groupLabel = snapshot?.detail.group.name ?? (groupScope === "group" ? "" : groupName);
+  const reviewedIds = action?.kind === "add_all" ? new Set(action.memberIds) : null;
   const confirmLabel = action?.kind === "transfer" ? "Transfer ownership" :
     action?.kind === "leave" ? "Leave group" : action?.kind === "add" ? "Add member" : action?.kind === "add_all" ? "Add everyone" : "Remove member";
   const candidates = snapshot?.roster.filter(m => m.id !== ownerId && !snapshot.detail.member_ids.includes(m.id))
@@ -221,18 +224,26 @@ export default function GroupMembershipDialog({
             )}
             {snapshot && action && (action.kind === "leave" || action.kind === "add_all" || target) && (
               <VStack align="stretch" spacing={2} border="1px solid" borderColor="surface.border" borderRadius="md" p={3}>
-                <Text fontWeight="semibold" fontSize="sm">{confirmLabel}?</Text>
+                {action.kind === "add_all"
+                  ? <h3 ref={bulkHeading} tabIndex={-1}>Review accounts to add</h3>
+                  : <Text fontWeight="semibold" fontSize="sm">{confirmLabel}?</Text>}
                 <Text fontSize="sm" overflowWrap="anywhere">
                   {action.kind === "transfer"
                     ? `Make ${targetLabel} the owner of “${groupLabel}”? The previous owner will remain a member. The new owner can manage membership and transfer ownership.`
                     : action.kind === "leave"
                       ? `Leave “${groupLabel}”? You will lose access to its chat, workspaces, and files. A manager will need to add you again.`
                       : action.kind === "add_all"
-                        ? `Allow all ${action.memberIds.length} currently unenrolled organization members to access “${groupLabel}” and its workspaces? Existing ownership will not change.`
+                        ? `Give the following ${action.memberIds.length === 1 ? "account" : `${action.memberIds.length} accounts`} direct membership in “${groupLabel}” and access to its workspaces? This does not send invitations or ask recipients to accept. Existing ownership will not change.`
                         : action.kind === "add"
                         ? `Allow ${targetLabel} to access “${groupLabel}” and its workspaces?`
                         : `Remove ${targetLabel} from “${groupLabel}”? Organization managers may retain access independently.`}
                 </Text>
+                {reviewedIds && (
+                  <Box as="ul" aria-label="Accounts to add" pl={5} m={0} fontSize="sm" overflowWrap="anywhere">
+                    {snapshot.roster.filter(person => reviewedIds.has(person.id)).map(person =>
+                      <li key={person.id}><bdi>{membershipAccountLabel(person)}</bdi></li>)}
+                  </Box>
+                )}
                 <HStack justify="flex-end" flexWrap="wrap">
                   <Button size="sm" ref={confirmRef} variant="ghost" isDisabled={busy} onClick={() => setAction(null)}>Cancel</Button>
                   <Button size="sm" colorScheme={action.kind === "add" || action.kind === "add_all" ? "brand" : "red"} isLoading={busy} onClick={() => void submit()}>

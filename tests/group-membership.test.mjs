@@ -4,13 +4,13 @@ import { changeMembership, readMembership, eligible, membershipAccountLabel, Mem
 
 const member = (id, role="user") => ({id,role,email:`user-${id}@example.invalid`,name:`Member ${id}`});
 function fixture({actor=1, role="user", group=7, org=5, owner=1, enrolled=[1,2], delay=async()=>{}, status=200}={}) {
-  const state={actor, role, group, org, owner, enrolled, status};
+  const state={actor, role, group, org, owner, enrolled, status, groupName:"Current"};
   const calls=[];
   const roster=[member(1),member(2),member(3),member(4,"admin")];
   const response=(value,status=200)=>new Response(JSON.stringify(value),{status});
   const scope={groupId:7,orgId:5,actorEmail:member(actor,role).email,actorRole:role};
   const abort=new AbortController();
-  function row() { return {id:state.group,org_id:state.org,name:"Current",scope:"group",created_by:state.owner}; }
+  function row() { return {id:state.group,org_id:state.org,name:state.groupName,scope:"group",created_by:state.owner}; }
   const send=async(path,opts={})=>{
     calls.push({path,...opts});
     await delay(path);
@@ -131,4 +131,21 @@ test("changed recipient login or display name requires a new review for add, rem
       /Membership changed/);
     assert.equal(f.calls.filter(c=>c.method).length,0);
   }
+});
+
+test("bulk add requires fresh review when a displayed recipient or group label changes", async () => {
+  for (const change of ["name","email","groupName"]) {
+    const f=fixture(), before=await readMembership(f.scope,f.abort.signal,f.send);
+    if (change==="groupName") f.state.groupName="Renamed";
+    else f.roster[3][change]=change==="name"?"Another name":"other@example.invalid";
+    await assert.rejects(changeMembership(f.scope,before,{kind:"add_all",expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,f.send),/Membership changed/);
+    assert.equal(f.calls.filter(c=>c.method).length,0);
+  }
+});
+
+test("bulk review preserves exact accounts across roster reordering and irrelevant label changes", async () => {
+  const f=fixture(), before=await readMembership(f.scope,f.abort.signal,f.send);
+  f.roster[1].name="Already enrolled"; f.roster.reverse();
+  await changeMembership(f.scope,before,{kind:"add_all",expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,f.send);
+  assert.deepEqual(f.calls.filter(c=>c.method).map(c=>JSON.parse(c.body).user_id),[3,4]);
 });
