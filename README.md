@@ -74,6 +74,14 @@ Public environment examples should contain placeholders only.
 ## Prerequisites
 
 For the Docker installation, install Docker Engine/Desktop with Compose v2.
+For the documented private plain-HTTP installs and restore rehearsals using
+published loopback ports, use Docker Engine server **28 or newer** with the
+default bridge networking. Check the server version with
+`docker version --format '{{.Server.Version}}'`. Older Docker releases can
+expose localhost-published ports to machines on the same layer-2 network segment
+(see [Docker's port-publishing warning](https://docs.docker.com/engine/network/port-publishing/)).
+Do not use the loopback HTTP examples on an older Engine.
+
 The following host toolchain is only needed for native builds or the dev loop:
 
 - Rust toolchain (`rustup`) **with a C compiler/linker** — on Windows install
@@ -230,8 +238,8 @@ redirects. For those checks, use the actual HTTPS address separately.
 ### With your own domain + automatic HTTPS (optional)
 
 For a single prebuilt image without Compose, use the
-[single-container HTTPS instructions](DEPLOY.md#fresh-box-from-zero), selecting
-your verified image ID in place of `nodarc:local`. Do not publish port 3030.
+[single-container HTTPS instructions](DEPLOY.md#fresh-box-from-zero), using
+your verified local image ID. Do not publish port 3030.
 
 Alternatively, from a source checkout, `docker-compose.prod.yml`
 adds a separate Caddy service which proxies to `nodarc-app:3030` on the private
