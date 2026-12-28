@@ -35,18 +35,19 @@ XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Team");
 const original = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 let saved = null, writes = 0;
 const server = createServer(async (req, res) => {
-  const send = (type, bytes) => { res.writeHead(200, { "Content-Type": type }); res.end(bytes); };
+  const send = (type, bytes, headers = {}) => { res.writeHead(200, { "Content-Type": type, ...headers }); res.end(bytes); };
   if (req.method === "GET") {
     if (req.url === "/") return send("text/html", '<main id="root"></main><script type="module" src="/app.js"></script>');
     if (req.url === "/app.js") return send("text/javascript", app.outputFiles[0].contents);
     if (req.url === "/excelWorker") return send("text/javascript", worker.outputFiles[0].contents);
-    if (req.url === "/api/files/1/raw") return send("application/octet-stream", original);
+    if (req.url === "/api/files/1/raw") return send("application/octet-stream", saved ?? original, {"X-Cortex-Revision": String(writes)});
   }
   if (req.method === "PUT" && req.url === "/api/files/1/blob") {
+    assert.equal(req.headers["x-cortex-revision"], String(writes));
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     saved = Buffer.concat(chunks); writes++;
-    return send("application/json", '{"ok":true,"revision":1}');
+    return send("application/json", JSON.stringify({ok:true,revision:writes}));
   }
   res.writeHead(404).end();
 });
@@ -126,8 +127,29 @@ try {
   assert.deepEqual([sheet.B2?.v, sheet.B3?.v, sheet.B4?.v], [rows[1][0], undefined, rows[3][0]]);
   assert.deepEqual([sheet.C2?.v, sheet.C3?.v, sheet.C4?.v], rows.slice(1).map(r => r[2]));
   assert.equal(sheet["!ref"], "A1:C4");
+  // A displayed stock code must survive an explicit save and actual reopen
+  // as text. Preview CSV exports literal digits, with no shared file write.
+  await cell("guard one").click();
+  await page.evaluate(() => window.clipboardFixture = "00127");
+  await page.keyboard.press("Control+v");
+  await cell("00127").waitFor();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export preview CSV" }).click();
+  const dl = await downloadPromise;
+  const stream = await dl.createReadStream(), chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  assert.match(Buffer.concat(chunks).toString("utf8"), /,00127(?:\r?\n|$)/);
+  assert.equal(writes, 1);
+  await page.getByRole("button", {name:"Save",exact:true}).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("button")]
+    .some(button => button.textContent.trim() === "Save" && button.disabled));
+  assert.equal(writes, 2);
+  const code = XLSX.read(saved).Sheets.Team.C2;
+  assert.deepEqual([code.t,code.v], ["s","00127"]);
+  await page.reload();
+  await cell("00127").waitFor();
   assert.deepEqual(errors, []);
-  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data.");
+  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data, including padded ID export and reopen.");
 } finally {
   await browser?.close(); server.closeAllConnections(); server.close();
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as XLSX from "xlsx";
+import { workbookEditValue } from "../src/spreadsheetEditValue.ts";
 
 // Exercise the same parse/serialize worker protocol as the grid, using real
 // SheetJS data (not mocked cell patches or snapshots of the source).
@@ -83,4 +84,41 @@ test("macro-enabled input stays previewable; a save cannot erase the VBA part, e
   assert.equal("buf" in reply, false);
   assert.deepEqual(Array.from(XLSX.read(buf, { bookVBA: true }).vbaraw), [1, 2, 3, 4]);
   assert.equal(run({ buf: makeBook() }).hasMacros, false);
+});
+
+for (const bookType of ["xls", "xlsx"]) {
+  test(`edited padded whole-number identifiers survive an actual ${bookType} save and reopen as text`, () => {
+    const cases = [
+      ["00127", "s", "00127"], ["00", "s", "00"], ["-007", "s", "-007"],
+      [" 001 ", "s", " 001 "], ["0", "n", 0], ["-12", "n", -12],
+      ["0.25", "n", 0.25], ["-0.75", "n", -0.75], ["01.2", "n", 1.2],
+      ["TRUE", "b", true], ["FALSE", "b", false], ["1234567890123456", "s", "1234567890123456"],
+      ["=SUM(A1:A2)", "s", "=SUM(A1:A2)"],
+    ];
+    const source = XLSX.read(makeBook(bookType));
+    if (bookType === "xlsx") {
+      source.Sheets.Notes.A2 = {t:"n",v:4,f:"2+2"};
+      source.Sheets.Notes["!ref"] = "A1:A2";
+    }
+    const result = run({
+      cmd: "save", bookType, buf: XLSX.write(source, {bookType,type:"array"}), ops: {},
+      edits: { Sheet1: cases.map(([raw], col) => ({ row: 2, col, value: workbookEditValue(raw) })) },
+    });
+    const book = XLSX.read(result.buf);
+    cases.forEach(([, type, value], col) => {
+      const cell = book.Sheets.Sheet1[XLSX.utils.encode_cell({ r: 2, c: col })];
+      assert.deepEqual([cell.t, cell.v], [type, value]);
+    });
+    assert.equal(book.Sheets.Notes.A1.v, "untouched");
+    if (bookType === "xlsx") assert.equal(book.Sheets.Notes.A2.f, "2+2");
+  });
+}
+
+test("a CSV save retains literal padded digits without promising spreadsheet reader inference", () => {
+  const result = run({
+    cmd: "save", bookType: "csv", buf: makeBook("csv"), ops: {},
+    edits: { Sheet1: [{ row: 1, col: 0, value: workbookEditValue("00127") }] },
+  });
+  const text = new TextDecoder().decode(result.buf);
+  assert.match(text, /(?:^|\r?\n)00127,2(?:\r?\n|$)/);
 });
