@@ -51,6 +51,7 @@ import * as api from "./api";
 import { FileRow, rawUrl } from "./api";
 import { SheetOp } from "./excelWorker";
 import { clipboardField, parseGridPaste } from "./spreadsheetClipboard";
+import { workbookEditValue } from "./spreadsheetEditValue";
 import { columnName, previewCsvRange, serializePreviewCsv } from "./spreadsheetPreviewCsv";
 
 type SheetRow = (string | number | boolean | null)[];
@@ -88,15 +89,6 @@ export function isSpreadsheet(mime: string, name: string) {
       "text/csv",
     ].includes(mime) || declaredMacroWorkbook(mime, name) || ["xlsx", "xls", "csv"].includes(extension(name))
   );
-}
-
-// New values become numbers/booleans when they clearly are one; everything
-// else stays text.
-function coerce(value: string): string | number | boolean {
-  const t = value.trim();
-  if (/^-?\d+(\.\d+)?$/.test(t) && t.length < 16) return Number(t);
-  if (/^(true|false)$/i.test(t)) return t.toLowerCase() === "true";
-  return value;
 }
 
 type Sel = { ar: number; ac: number; fr: number; fc: number };
@@ -1173,7 +1165,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
       for (const [sheetName, cells] of Object.entries(edits)) {
         const list = Object.entries(cells).map(([key, value]) => {
           const [r, c] = key.split(":").map(Number);
-          return { row: r, col: c, value: coerce(value) };
+          return { row: r, col: c, value: workbookEditValue(value) };
         });
         if (list.length) editPayload[sheetName] = list;
       }
