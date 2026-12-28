@@ -563,12 +563,20 @@ image locally before starting the container. Choose one of these paths:
   [published-image instructions](README.md#run-it-self-hosted) to pull its
   exact digest and record the resulting `IMAGE_TO_RUN` local image ID.
 
-Continue only after that path succeeds. In a Docker-authorized Bash shell,
-set `IMAGE_ID` to the recorded local image ID and configure the first owner
-password as described in [Configure](README.md#configure). The command checks
-that the exact image and platform are present before using them. It uses a
-fresh container name and data volume; for existing data follow the upgrade
-and backup instructions instead.
+Complete only the image build, load or pull and image ID verification in the
+linked instructions. Do not run their plain-HTTP first-start command before
+this HTTPS first start.
+
+This recipe is for a fresh installation only. Confirm that both the `nodarc`
+container name and the `nodarc-data` volume name are unused. Docker reuses an
+existing named volume. If either name exists, stop; do not remove or overwrite
+it or use this recipe to initialize existing data. Follow the upgrade and
+backup instructions for an existing installation.
+
+Continue only after your selected image path succeeds. In a Docker-authorized
+Bash shell, set `IMAGE_ID` to the recorded local image ID and configure the
+first owner password as described in [Configure](README.md#configure). The
+command checks that the exact image and platform are present before using them.
 
 ```bash
 # Replace with the verified local image ID recorded above.
