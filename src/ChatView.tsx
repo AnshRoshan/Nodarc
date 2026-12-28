@@ -62,7 +62,7 @@ import ReactMarkdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { createChatAttachmentBatch } from "./chatAttachmentBatch";
-import { createConversationClearGuard, createMessageDeliveryGuard } from "./chatMessageDelivery";
+import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import ChatAvatar from "./ChatAvatar";
 import ConversationSearch from "./ConversationSearch";
@@ -1166,8 +1166,11 @@ function ChatSession({
     const fresh = await delivery.refresh(async () => {
       readFence.current.invalidate();
       // A potentially saved edit can leave older pages with stale message text.
-      if (editing != null) invalidateExtras();
-      return await load() && active.current && tools.current === origin;
+      // Do not make old rows disappear if the scoped review fails.
+      return discardHistoryAfterFreshRead(
+        load, () => active.current && tools.current === origin,
+        () => { if (editing != null) invalidateExtras(); },
+      );
     });
     if (active.current && tools.current === origin) setMessageNotice(fresh ? "review" : "failed");
   }
@@ -1354,10 +1357,12 @@ function ChatSession({
     if (!origin || !active.current || document.hidden || directTransferVisible.current ||
         deleteDelivery.phase !== "unconfirmed") return;
     setDeleteNotice("checking");
-    const fresh = await deleteDelivery.refresh(async () => {
+    const fresh = await deleteDelivery.refresh(() => {
       readFence.current.invalidate();
-      invalidateExtras();
-      return await load() && active.current && tools.current === origin;
+      return discardHistoryAfterFreshRead(
+        load, () => active.current && tools.current === origin,
+        invalidateExtras,
+      );
     });
     if (active.current && tools.current === origin) setDeleteNotice(fresh ? "review" : "failed");
   }

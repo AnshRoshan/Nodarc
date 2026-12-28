@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptMessageDeleteResponse, createMessageDeliveryGuard, requireMessageAcknowledgment } from "../src/chatMessageDelivery.ts";
+import { acceptMessageDeleteResponse, createMessageDeliveryGuard, discardHistoryAfterFreshRead, requireMessageAcknowledgment } from "../src/chatMessageDelivery.ts";
 
 test("single-message deletion requires a positive JSON acknowledgment and retains refusal status", async () => {
   await acceptMessageDeleteResponse(Response.json({ok:true}));
@@ -51,4 +51,20 @@ test("a new conversation visit never inherits a pending edit or delete", async (
   complete();
   assert.equal(await pending,"sent");
   assert.equal(current.phase,"ready");
+});
+
+test("failed or departed reviews never discard previously loaded history", async () => {
+  let cleared = 0;
+  const discard = () => { cleared++; };
+  assert.equal(await discardHistoryAfterFreshRead(async () => false, () => true, discard), false);
+  await assert.rejects(discardHistoryAfterFreshRead(async () => { throw new Error("offline"); }, () => true, discard));
+  assert.equal(cleared, 0);
+  assert.equal(await discardHistoryAfterFreshRead(async () => true, () => false, discard), false);
+  assert.equal(cleared, 0);
+  let resolve;
+  const review = discardHistoryAfterFreshRead(() => new Promise(r => { resolve = r; }), () => true, discard);
+  assert.equal(cleared, 0);
+  resolve(true);
+  assert.equal(await review, true);
+  assert.equal(cleared, 1);
 });

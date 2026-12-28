@@ -30,6 +30,16 @@ export function acceptMessageDeleteResponse(response: Response): Promise<void> {
   return acceptDeleteResponse(response, "The message deletion was refused.");
 }
 
+/** Leave previously loaded history intact if review fails. Only discard old
+ * snapshots after the caller accepts a fresh current conversation read. */
+export async function discardHistoryAfterFreshRead(
+  read: () => Promise<boolean>, isCurrent: () => boolean, discard: () => void,
+): Promise<boolean> {
+  if (!await read() || !isCurrent()) return false;
+  discard();
+  return true;
+}
+
 export function createMessageDeliveryGuard(
   knownRejections = [400, 401, 403, 404, 413],
 ) {
