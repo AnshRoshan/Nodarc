@@ -79,6 +79,8 @@ for mode in caddy direct; do
       created=$(create_fixture --volume /data)
       probe='test "$(cat /proc/1/comm)" = tini
         test -s /usr/local/share/licenses/nodarc/LICENSE
+        test -s /app/dist/licenses/sheetjs-0.20.3-LICENSE.txt
+        test -s /app/dist/licenses/sheetjs-0.20.3-attribution.txt
         test -s /data/authpad.db
         test "$(wget -q -T 2 -O - http://127.0.0.1:3030/api/ready)" = ready
         wget -q -T 2 -O - http://127.0.0.1:3030/ | grep -Fq "id=\"root\""'

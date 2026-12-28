@@ -22,7 +22,7 @@
     "@monaco-editor/react": "^4.6.0",
     "framer-motion": "^11.15.0",
     "lodash.debounce": "^4.0.8",
-    "mammoth": "^1.12.1",
+    "mammoth": "^1.12.3",
     "mermaid": "^11.4.1",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
@@ -32,7 +32,7 @@
     "remark-gfm": "^4.0.0",
     "rustpad-wasm": "file:./rustpad-wasm/pkg",
     "use-local-storage-state": "^19.5.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@trivago/prettier-plugin-sort-imports": "^5.2.0",
