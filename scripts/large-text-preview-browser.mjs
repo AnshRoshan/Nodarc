@@ -43,7 +43,7 @@ function App() {
 createRoot(document.getElementById("root")).render(<App />);
 `},
   plugins: [{ name: "inert-unrelated-editors", setup(b) {
-    b.onResolve({ filter: /^(@monaco-editor\/react|monaco-editor\/esm\/vs\/editor\/editor.api|\.\/(editorThemes|rustpad|HtmlPreview|BinaryView|Whiteboard|MarkdownPreview))$/ },
+    b.onResolve({ filter: /^(\.\/configuredMonacoEditor|\.\/(editorThemes|rustpad|HtmlPreview|BinaryView|Whiteboard|MarkdownPreview))$/ },
       args => ({ path: args.path, namespace: "stub" }));
     b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents:
       args.path === "./editorThemes" ? 'export const useEditorThemeId=()=>["default"];export const registerThemes=()=>{};export const resolveMonacoTheme=()=>"vs"'

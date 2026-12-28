@@ -13,7 +13,7 @@ import {
   Text,
 } from "@chakra-ui/react";
 import { useColorMode } from "@chakra-ui/react";
-import Editor from "@monaco-editor/react";
+import Editor from "./configuredMonacoEditor";
 import {
   KeyCode,
   KeyMod,

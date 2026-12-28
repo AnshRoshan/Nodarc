@@ -49,7 +49,7 @@ const bundle = await build({
     }
     createRoot(document.getElementById("root")).render(<App/>);` },
   plugins:[{name:"inert-unrelated-surfaces",setup(b){
-    b.onResolve({filter:/^(@monaco-editor\/react|monaco-editor\/esm\/vs\/editor\/editor.api|\.\/(editorThemes|rustpad|HtmlPreview|BinaryView|LargeTextPreview|Whiteboard|MarkdownPreview))$/},
+    b.onResolve({filter:/^(\.\/configuredMonacoEditor|\.\/(editorThemes|rustpad|HtmlPreview|BinaryView|LargeTextPreview|Whiteboard|MarkdownPreview))$/},
       a=>({path:a.path,namespace:"qa"}));
     b.onLoad({filter:/.*/,namespace:"qa"},a=>({contents:
       a.path==="./editorThemes"?'export const useEditorThemeId=()=>["default"];export const registerThemes=()=>{};export const resolveMonacoTheme=()=>"vs"'

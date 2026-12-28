@@ -18,12 +18,8 @@ import {
   useColorMode,
   useToast,
 } from "@chakra-ui/react";
-import Editor from "@monaco-editor/react";
-import {
-  KeyCode,
-  KeyMod,
-  editor,
-} from "monaco-editor/esm/vs/editor/editor.api";
+import type { Monaco } from "@monaco-editor/react";
+import type { editor } from "monaco-editor/esm/vs/editor/editor.api";
 import {
   DragEvent,
   Fragment,
@@ -68,6 +64,15 @@ import Rustpad, { UserInfo } from "./rustpad";
 import { KeyHint, LiveDot } from "./ui";
 
 type Connection = "connected" | "disconnected" | "desynchronized";
+
+// Vite's preload helper remembers even a failed stylesheet URL for this
+// page. Share one module promise (including a rejection) so a later split or
+// tab cannot accidentally retry without the CSS. Explicit reload retries
+// with a fresh module/preload cache.
+let editorModule: Promise<typeof import("./configuredMonacoEditor")> | undefined;
+function loadLocalEditor() {
+  return editorModule ??= import("./configuredMonacoEditor");
+}
 
 // Text files above this size use a read-only preview instead of live OT.
 const LIVE_TEXT_LIMIT = 512 * 1024;
@@ -1000,6 +1005,8 @@ function EditorGroup({
   const { colorMode } = useColorMode();
   const [themeId] = useEditorThemeId();
   const [monaco, setMonaco] = useState<editor.IStandaloneCodeEditor>();
+  const [LocalEditor, setLocalEditor] = useState<typeof import("./configuredMonacoEditor").default | null>(null);
+  const [editorLoadFailed, setEditorLoadFailed] = useState(false);
   const [connection, setConnection] = useState<Connection>("disconnected");
   const [users, setUsers] = useState<Record<number, UserInfo>>({});
   const [dragActive, setDragActive] = useState(false);
@@ -1064,7 +1071,8 @@ function EditorGroup({
     onSelectTab(openFiles[next].id);
   }
 
-  function handleMount(ed: editor.IStandaloneCodeEditor) {
+  function handleMount(ed: editor.IStandaloneCodeEditor, monacoApi: Monaco) {
+    const { KeyCode, KeyMod } = monacoApi;
     setMonaco(ed);
     ed.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyP, () => {
       ed.trigger("keyboard", "editor.action.quickCommand", {});
@@ -1120,6 +1128,20 @@ function EditorGroup({
     !isBinary && !isBoard && (activeFile?.size ?? 0) > LIVE_TEXT_LIMIT;
   const docId =
     isBinary || isBoard || isOversized ? undefined : activeFile?.doc_id;
+  const needsEditor = Boolean(docId) && !settingsHere;
+  useEffect(() => {
+    if (!needsEditor || LocalEditor) return;
+    let active = true;
+    setEditorLoadFailed(false);
+    // This imports only static code, never a document. A closed or revoked
+    // visit does not get to mount an editor when the download finishes.
+    void loadLocalEditor().then(
+      ({ default: Editor }) => { if (active) setLocalEditor(() => Editor); },
+      () => { if (active) setEditorLoadFailed(true); },
+    );
+    return () => { active = false; };
+  }, [needsEditor, LocalEditor]);
+
   const autoLang = activeFile ? extToLang(activeFile.path) : "plaintext";
   const language = langOverride ?? autoLang;
   const isMarkdown = /\.(md|markdown)$/i.test(activeFile?.path ?? "");
@@ -1663,35 +1685,46 @@ function EditorGroup({
         </Flex>
       </Flex>
 
-      {/* Editor. Kept mounted (display:none) while the Preview tab is shown so
-          the live document state survives switching back and forth. */}
+      {/* Start the editor only for an actual live document. Once mounted it
+          stays mounted when hidden, including Preview, Settings and nontext
+          tabs, so the existing live document lifecycle stays unchanged. */}
       <Box
         flex={1}
         minH={0}
         minW={0}
-        display={
-          isBinary || isBoard || isOversized || settingsHere || previewActive
-            ? "none"
-            : "block"
-        }
+        display={!docId || settingsHere || previewActive ? "none" : "block"}
       >
-        <Editor
-          theme={resolveMonacoTheme(themeId, colorMode === "dark")}
-          beforeMount={registerThemes}
-          language={language}
-          options={{
-            automaticLayout: true,
-            fontSize: prefs.fontSize,
-            minimap: { enabled: prefs.minimap },
-            wordWrap: prefs.wordWrap ? "on" : "off",
-            lineNumbers: prefs.lineNumbers ? "on" : "off",
-            bracketPairColorization: { enabled: prefs.bracketPairs },
-            stickyScroll: { enabled: prefs.stickyScroll },
-            scrollBeyondLastLine: false,
-            padding: { top: 12 },
-          }}
-          onMount={handleMount}
-        />
+        {LocalEditor && (needsEditor || monaco) ? (
+          <LocalEditor
+            theme={resolveMonacoTheme(themeId, colorMode === "dark")}
+            beforeMount={registerThemes}
+            language={language}
+            options={{
+              automaticLayout: true,
+              fontSize: prefs.fontSize,
+              minimap: { enabled: prefs.minimap },
+              wordWrap: prefs.wordWrap ? "on" : "off",
+              lineNumbers: prefs.lineNumbers ? "on" : "off",
+              bracketPairColorization: { enabled: prefs.bracketPairs },
+              stickyScroll: { enabled: prefs.stickyScroll },
+              scrollBeyondLastLine: false,
+              padding: { top: 12 },
+            }}
+            onMount={handleMount}
+          />
+        ) : needsEditor ? (
+          <Flex direction="column" align="center" justify="center" h="full" px={4} gap={2}>
+            {editorLoadFailed ? (
+              <>
+                <Text role="alert" fontSize="sm" textAlign="center">
+                  Couldn’t load the text editor. Check your connection and save
+                  any other open work before reloading the page.
+                </Text>
+                <Button size="sm" onClick={() => window.location.reload()}>Reload to retry</Button>
+              </>
+            ) : <Text role="status" color="ink.muted" fontSize="sm">Loading text editor…</Text>}
+          </Flex>
+        ) : null}
       </Box>
       {previewActive && (
         <Flex direction="column" flex={1} minH={0} minW={0}>

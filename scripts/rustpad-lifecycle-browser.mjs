@@ -55,7 +55,7 @@ function App(){const [id,setId]=useState(1);return <ChakraProvider><EditorPane
 createRoot(document.getElementById("root")).render(<App/>);
 `},
   plugins: [{ name: "controlled-transport", setup(b) {
-    b.onResolve({ filter: /^(@monaco-editor\/react|monaco-editor\/esm\/vs\/editor\/editor.api|rustpad-wasm|lodash\.debounce|\.\/(crypto|editorThemes|HtmlPreview|BinaryView|Whiteboard|MarkdownPreview|SoloEditor))$/ },
+    b.onResolve({ filter: /^(\.\/configuredMonacoEditor|rustpad-wasm|lodash\.debounce|\.\/(crypto|editorThemes|HtmlPreview|BinaryView|Whiteboard|MarkdownPreview|SoloEditor))$/ },
       args => ({ path: args.path, namespace: "stub" }));
     b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ resolveDir: root, loader: "jsx", contents:
       args.path === "./crypto" ? `
@@ -70,9 +70,9 @@ createRoot(document.getElementById("root")).render(<App/>);
       : args.path === "lodash.debounce" ? `
         export default (fn,ms)=>{let t;const f=()=>{clearTimeout(t);t=setTimeout(fn,ms)};f.cancel=()=>clearTimeout(t);return f};
       `
-      : args.path === "@monaco-editor/react" ? `
+      : args.path === "./configuredMonacoEditor" ? `
         import {useEffect} from "react";
-        export default function FixtureMonaco({onMount}){useEffect(()=>onMount(window.fixture.editor),[]);return <div/>}
+        export default function FixtureMonaco({onMount}){useEffect(()=>onMount(window.fixture.editor,{KeyMod:{},KeyCode:{}}),[]);return <div/>}
       `
       : args.path === "./editorThemes" ? 'export const useEditorThemeId=()=>["default"];export const registerThemes=()=>{};export const resolveMonacoTheme=()=>"vs"'
       : args.path.includes("editor.api") ? "export const KeyMod={},KeyCode={},editor={}"
