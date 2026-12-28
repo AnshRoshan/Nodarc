@@ -230,6 +230,20 @@ async fn membership_actor(db: &Database, session: Option<String>) -> Result<User
         .ok_or_else(|| warp::reject::custom(Unauthorized))
 }
 
+// The early auth snapshot is only admission to reading a bounded chat
+// body. The actual original cookie and membership must still be current
+// after waiting for that stream and the shared access gate.
+async fn streamed_chat_actor(
+    db: &Database, admitted: &User, session: Option<String>,
+) -> Result<User, Rejection> {
+    let current = membership_actor(db, session).await?;
+    if current.id != admitted.id || current.email != admitted.email ||
+        current.role != admitted.role || current.org_id != admitted.org_id {
+        return Err(warp::reject::custom(Unauthorized));
+    }
+    Ok(current)
+}
+
 async fn enrolled(db: &Database, group_id: i64, user_id: i64) -> Result<bool, Rejection> {
     // Fresh membership, not a cache answer left by a previous read. The
     // caller holds the shared access gate while checking and acting on it.
@@ -729,6 +743,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
     let post_chat_r = warp::path!("chat")
         .and(warp::post())
         .and(with_auth(db.clone()))
+        .and(warp::cookie::optional::<String>(SESSION_COOKIE))
         .and(with_db(db.clone()))
         .and(warp::query::<ChatQuery>())
         .and(epk_header())
@@ -756,6 +771,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
     let post_dm_r = warp::path!("dm")
         .and(warp::post())
         .and(with_auth(db.clone()))
+        .and(warp::cookie::optional::<String>(SESSION_COOKIE))
         .and(with_db(db.clone()))
         .and(warp::query::<DmQuery>())
         .and(epk_header())
@@ -775,6 +791,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
     let edit_chat_r = warp::path!("chat" / i64)
         .and(warp::patch())
         .and(with_auth(db.clone()))
+        .and(warp::cookie::optional::<String>(SESSION_COOKIE))
         .and(with_db(db.clone()))
         .and(epk_header())
         .and(warp::header::optional::<u64>("content-length"))
@@ -790,6 +807,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
     let edit_dm_r = warp::path!("dm" / i64)
         .and(warp::patch())
         .and(with_auth(db.clone()))
+        .and(warp::cookie::optional::<String>(SESSION_COOKIE))
         .and(with_db(db.clone()))
         .and(epk_header())
         .and(warp::header::optional::<u64>("content-length"))
@@ -2197,6 +2215,7 @@ async fn get_chat(
 
 async fn post_chat<S, B>(
     user: User,
+    session: Option<String>,
     db: Database,
     q: ChatQuery,
     epk: Option<String>,
@@ -2212,8 +2231,8 @@ where
         Err(response) => return Ok(response),
     };
     let _gate = crate::access_gate().read().await;
-    let user = current_actor(&db, &user).await?;
-    ensure_group(&db, &user, q.group_id).await?;
+    let user = streamed_chat_actor(&db, &user, session).await?;
+    membership_group(&db, &user, q.group_id).await?;
     let body: ChatPost =
         match crypto::open_request(&epk, &raw).and_then(|b| serde_json::from_slice(&b).ok()) {
             Some(v) => v,
@@ -2299,6 +2318,7 @@ async fn get_dm(
 
 async fn post_dm<S, B>(
     user: User,
+    session: Option<String>,
     db: Database,
     q: DmQuery,
     epk: Option<String>,
@@ -2314,7 +2334,7 @@ where
         Err(response) => return Ok(response),
     };
     let _gate = crate::access_gate().read().await;
-    let user = current_actor(&db, &user).await?;
+    let user = streamed_chat_actor(&db, &user, session).await?;
     let org = dm_ctx(&db, &user, &q).await?;
     let body: ChatPost =
         match crypto::open_request(&epk, &raw).and_then(|b| serde_json::from_slice(&b).ok()) {
@@ -2370,6 +2390,7 @@ fn valid_edit(text: &str) -> Option<&str> {
 async fn edit_chat<S, B>(
     id: i64,
     user: User,
+    session: Option<String>,
     db: Database,
     epk: Option<String>,
     declared_length: Option<u64>,
@@ -2393,10 +2414,10 @@ where
         None => return Ok(err(StatusCode::BAD_REQUEST, "empty or oversized message")),
     };
     let _gate = crate::access_gate().read().await;
-    let user = current_actor(&db, &user).await?;
+    let user = streamed_chat_actor(&db, &user, session).await?;
     let group_id = db.message_group(id).await.ok().flatten()
         .ok_or_else(|| warp::reject::custom(Forbidden))?;
-    ensure_group(&db, &user, group_id).await?;
+    membership_group(&db, &user, group_id).await?;
     match db.edit_message(id, user.id, text, now_secs()).await {
         Ok(true) => Ok(crypto::seal_reply(&epk, &json!({ "ok": true }))),
         _ => Ok(err(StatusCode::FORBIDDEN, "cannot edit this message")),
@@ -2442,6 +2463,7 @@ async fn dm_message_allowed(db: &Database, user: &User, id: i64) -> Result<(), R
 async fn edit_dm<S, B>(
     id: i64,
     user: User,
+    session: Option<String>,
     db: Database,
     epk: Option<String>,
     declared_length: Option<u64>,
@@ -2465,7 +2487,7 @@ where
         None => return Ok(err(StatusCode::BAD_REQUEST, "empty or oversized message")),
     };
     let _gate = crate::access_gate().read().await;
-    let user = current_actor(&db, &user).await?;
+    let user = streamed_chat_actor(&db, &user, session).await?;
     dm_message_allowed(&db, &user, id).await?;
     match db.edit_dm(id, user.id, text, now_secs()).await {
         Ok(true) => Ok(crypto::seal_reply(&epk, &json!({ "ok": true }))),
@@ -3118,6 +3140,118 @@ mod permission_tests {
         db.add_group_member(group.id, users[3].id, "member").await.unwrap();
         let personal = db.create_group(org.id, "Personal", users[1].id, 1, "personal").await.unwrap();
         (tmp,db,group,personal,users)
+    }
+
+    // Pause the actual bounded request stream after the early with_auth
+    // filter has admitted it, so logout/membership changes are deterministic.
+    async fn paused_chat_write(
+        db: Database, method: &str, path: String, token: &str, payload: Vec<u8>,
+    ) -> (tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<warp::http::Response<Body>>) {
+        use std::time::Duration;
+        use tokio::sync::oneshot;
+        use warp::hyper::service::Service;
+        let (notify, polled) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        let content_length = payload.len();
+        let body = Body::wrap_stream(futures::stream::once(async move {
+            notify.send(()).unwrap();
+            resume.await.unwrap();
+            Ok::<_, std::io::Error>(bytes::Bytes::from(payload))
+        }));
+        let request = warp::http::Request::builder().method(method).uri(path)
+            .header("cookie", format!("authpad_session={token}"))
+            .header("content-type", "application/json")
+            .header("content-length", content_length.to_string())
+            .body(body).unwrap();
+        let mut service = warp::service(routes(db, Default::default(), Default::default(), None)
+            .recover(crate::auth::handle_rejection));
+        let writer = tokio::spawn(async move { service.call(request).await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(10), polled).await.unwrap().unwrap();
+        (release, writer)
+    }
+
+    #[tokio::test]
+    async fn streamed_chat_writes_refuse_the_exact_cookie_revoked_during_body_read() {
+        let (_tmp, db, group, _, users) = membership_fixture().await;
+        let org = group.org_id;
+        let (alice, bob) = (users[1].id, users[2].id);
+        db.create_message(group.id, alice, "group original", 1).await.unwrap();
+        db.create_dm(org, alice, bob, "dm original", 1).await.unwrap();
+        let group_msg = db.list_messages(group.id, 10).await.unwrap()[0].id;
+        let dm_msg = db.list_dm(org, alice, bob, 10).await.unwrap()[0].id;
+        let paths = [
+            ("POST", format!("/chat?group_id={}", group.id)),
+            ("POST", format!("/dm?with={bob}&org={org}")),
+            ("PATCH", format!("/chat/{group_msg}")),
+            ("PATCH", format!("/dm/{dm_msg}")),
+        ];
+        for (i, (method, path)) in paths.into_iter().enumerate() {
+            let token = format!("fixture-chat-late-{i}");
+            db.create_session(&token, alice, now_secs()+3600).await.unwrap();
+            let (release, writer) = paused_chat_write(
+                db.clone(), method, path, &token, br#"{"body":"must not commit"}"#.to_vec(),
+            ).await;
+            // Body polling proves the old cookie had been admitted. Revoke
+            // precisely that session, leaving the user's other login intact.
+            db.delete_session(&token).await.unwrap();
+            assert!(db.get_session_user(&token, now_secs()).await.unwrap().is_none());
+            assert!(db.get_session_user("fixture-alice", now_secs()).await.unwrap().is_some());
+            assert_eq!(finish_workspace_ingress(release, writer).await, StatusCode::UNAUTHORIZED);
+        }
+        let group_rows = db.list_messages(group.id, 10).await.unwrap();
+        let dm_rows = db.list_dm(org, alice, bob, 10).await.unwrap();
+        assert_eq!(group_rows.len(), 1);
+        assert_eq!(dm_rows.len(), 1);
+        assert_eq!(group_rows[0].body, "group original");
+        assert_eq!(dm_rows[0].body, "dm original");
+        assert!(group_rows[0].edited_at.is_none());
+        assert!(dm_rows[0].edited_at.is_none());
+
+        // An independent current cookie is still authorized to write.
+        let (release, writer) = paused_chat_write(
+            db.clone(), "POST", format!("/chat?group_id={}", group.id), "fixture-alice",
+            br#"{"body":"current session write"}"#.to_vec(),
+        ).await;
+        assert_eq!(finish_workspace_ingress(release, writer).await, StatusCode::OK);
+        let rows = db.list_messages(group.id, 10).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].body, "current session write");
+    }
+
+    #[tokio::test]
+    async fn streamed_group_post_and_edit_refuse_stale_positive_membership() {
+        use std::time::Duration;
+        let (_tmp, db, group, _, users) = membership_fixture().await;
+        let bob = users[2].id;
+        db.create_message(group.id, bob, "original member message", 1).await.unwrap();
+        let message = db.list_messages(group.id, 10).await.unwrap()[0].id;
+        let paths = [
+            ("POST", format!("/chat?group_id={}", group.id)),
+            ("PATCH", format!("/chat/{message}")),
+        ];
+        for (i, (method, path)) in paths.into_iter().enumerate() {
+            if i != 0 { db.add_group_member(group.id, bob, "member").await.unwrap(); }
+            assert!(db.is_group_member(group.id, bob).await.unwrap());
+            let (release, writer) = paused_chat_write(
+                db.clone(), method, path, "fixture-bob", br#"{"body":"revoked member text"}"#.to_vec(),
+            ).await;
+            {
+                let _gate = tokio::time::timeout(Duration::from_secs(10), crate::access_gate().write())
+                    .await.unwrap();
+                // Deliberately model a stale cache across removal. A normal
+                // removal invalidates it, but fresh membership must not rely
+                // on the old positive result regardless.
+                sqlx::query("DELETE FROM group_member WHERE group_id=?1 AND user_id=?2")
+                    .bind(group.id).bind(bob).execute(db.write()).await.unwrap();
+            }
+            assert!(db.is_group_member(group.id, bob).await.unwrap(), "fixture requires stale positive membership");
+            assert!(db.get_session_user("fixture-bob", now_secs()).await.unwrap().is_some());
+            assert_eq!(finish_workspace_ingress(release, writer).await, StatusCode::FORBIDDEN);
+        }
+        let rows = db.list_messages(group.id, 10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].body, "original member message");
+        assert!(rows[0].edited_at.is_none());
     }
 
     #[tokio::test]
