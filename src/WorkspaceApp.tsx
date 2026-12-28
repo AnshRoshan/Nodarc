@@ -80,6 +80,7 @@ import { overviewThreads, viewedOverviewKey, ChatNotificationTarget } from "./ch
 import { advanceVisibleRead, chatAccessLost, resolvedChatTarget } from "./chatSessionScope";
 import { ChatDraftBank } from "./chatDraftBank";
 import { ConversationAlertMutes } from "./conversationAlertMutes";
+import { openingReadBoundary } from "./chatOpeningAnchor";
 import { useScopedChatOverview } from "./useScopedChatOverview";
 import ChatView, {
   ChatPrefs,
@@ -1880,6 +1881,15 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
     ? (groups[focusedIdx]?.activeId ?? null)
     : null;
 
+  // The accepted overview and existing scoped read marker are the only
+  // inputs to the opening context affordance. Do not seed or advance here.
+  const openingSummary = overview && openChatKey
+    ? overviewThreads(overview).find(thread => thread.key === openChatKey)?.summary
+    : null;
+  const openingBoundary = openChatKey
+    ? openingReadBoundary(readRef.current[openChatKey], openingSummary)
+    : null;
+
   // One ChatView element, used by whichever slot shows the conversation: the
   // full-width main pane (Chat section) or the collaboration dock. Never both,
   // so only one socket and one typing session are ever live.
@@ -1890,6 +1900,7 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
       viewerScope={overviewViewer}
       draftBank={chatDrafts}
       onSeen={onChatSeen}
+      openingBoundary={openingBoundary}
       groupId={chatGroupId}
       groupScope={chatGroup?.scope}
       members={org.members}

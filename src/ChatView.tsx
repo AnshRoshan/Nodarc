@@ -68,6 +68,7 @@ import { CHAT_AUDIO_RE as AUDIO_RE, formatChatAttachment, isChatAttachmentLocato
 import { createChatAttachmentBatch } from "./chatAttachmentBatch";
 import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
+import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
 import ConversationSearch from "./ConversationSearch";
@@ -682,6 +683,7 @@ type Props = {
   orgId: number;
   viewerScope: string;
   onSeen: (id: number) => void;
+  openingBoundary?: OpeningReadBoundary | null;
   groupId: number | null;
   groupScope?: api.Group["scope"];
   members: Member[];
@@ -766,6 +768,7 @@ function ChatSession({
   orgId,
   viewerScope,
   onSeen,
+  openingBoundary,
   onDenied,
   groupId,
   groupScope,
@@ -784,6 +787,15 @@ function ChatSession({
   const wallDef = WALLPAPERS[prefs.wallpaper] ?? WALLPAPERS.none;
   const wall = wallDef;
   const [liveMessages, setLiveMessages] = useState<ChatMessage[]>([]);
+  const openingCaptured = useRef(false);
+  const openingBoundaryRef = useRef(openingBoundary);
+  openingBoundaryRef.current = openingBoundary;
+  const openingAnchorRef = useRef<number | null>(null);
+  const [openingAnchor, setOpeningAnchor] = useState<number | null>(null);
+  function updateOpeningAnchor(id: number | null) {
+    openingAnchorRef.current = id;
+    setOpeningAnchor(id);
+  }
   const [searchOpen, setSearchOpen] = useState(false);
   const [originalReply, setOriginalReply] = useState<ReplyOriginalReference | null>(null);
   const [directTransferOpen, setDirectTransferOpen] = useState(false);
@@ -973,6 +985,11 @@ function ChatSession({
   const reactionLifetime = tools.current?.scope;
   const messages = useMemo(() => [...(history?.older ?? []), ...liveMessages], [history?.older, liveMessages]);
   const timelineIds = useMemo(() => new Set(messages.map(m => m.id)), [messages]);
+  const openingAnchorVisible = openingAnchor != null && timelineIds.has(openingAnchor) &&
+    history?.change !== "reset" && !history?.windowReset;
+  useLayoutEffect(() => {
+    if (openingAnchor != null && !openingAnchorVisible) updateOpeningAnchor(null);
+  }, [openingAnchor, openingAnchorVisible]);
   // A reply's parent metadata is admitted only while that same reply is in
   // the current scoped timeline. Do not keep a captured ID after removal.
   const currentReplyRows = useRef(messages);
@@ -1043,6 +1060,18 @@ function ChatSession({
         const last = pager.current;
         if (last.status === "waiting-for-live" || !sameThread(last.live, r.messages))
           pager.replaceLive(r.messages);
+        if (!openingCaptured.current) {
+          // Capture once, before the accepted rows paint and the existing
+          // visible-tail effect can advance their read marker.
+          openingCaptured.current = true;
+          updateOpeningAnchor(firstNewLoadedMessage(openingBoundaryRef.current, pager.current.live, me.email));
+        } else if (openingAnchorRef.current != null) {
+          // Only inspect the new projection while there is an anchor. Once it
+          // leaves the loaded rows or that history resets it cannot revive.
+          const current = pager.current;
+          if (last.change === "reset" || current.change === "reset" || current.windowReset ||
+              !current.messages.some(row => row.id === openingAnchorRef.current)) updateOpeningAnchor(null);
+        }
         setAuthorized(true);
         setLiveMessages(prev => sameThread(prev, r.messages) ? prev : r.messages);
         const nextTyping = r.typing ?? [];
@@ -1060,7 +1089,7 @@ function ChatSession({
       // A timeout/network failure is not evidence of an authorization change.
     }
     return false;
-  }, [targetKind, chatGroupId, dmId, orgId, onDenied, tools, draftBank]);
+  }, [targetKind, chatGroupId, dmId, orgId, onDenied, tools, draftBank, me.email]);
 
   // Poll org presence (who's online / last seen) independently of the thread.
   useEffect(() => {
@@ -2330,6 +2359,14 @@ function ChatSession({
                         </Text>
                       </Center>
                     )}
+                    {openingAnchorVisible && openingAnchor === m.id && (
+                      <Center role="separator" aria-label="New when opened in loaded messages" my={3}>
+                        <Text fontSize="xs" fontWeight={600} color="ink.muted" px={3} py={1}
+                          borderRadius="full" bg="surface.panel" border="1px solid" borderColor="surface.border">
+                          New when opened
+                        </Text>
+                      </Center>
+                    )}
                     {parentId != null && <Box textAlign={mine ? "right" : "left"}>
                       {timelineIds.has(parentId) ? <Button size="xs" variant="link" title="Show original message"
                         onClick={() => {
@@ -2389,29 +2426,45 @@ function ChatSession({
           )}
           {typingNames.length > 0 && <TypingBubble names={typingNames} />}
         </Box>
-        {showJump && (
-          <Tooltip label="Jump to latest">
-            <IconButton
-              aria-label="Jump to latest message"
-              icon={<VscArrowDown />}
-              size="sm"
-              className="cx-pop"
-              position="absolute"
-              bottom="12px"
-              right="16px"
-              borderRadius="full"
-              bg="surface.raised"
-              color="ink.base"
-              boxShadow="pop"
-              border="1px solid"
-              borderColor="surface.border"
-              _hover={{ bg: "surface.hover" }}
-              onClick={() => {
-                setShowJump(false);
-                bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-              }}
-            />
-          </Tooltip>
+        {(openingAnchorVisible || showJump) && (
+          <HStack position="absolute" bottom="12px" right="16px" spacing={1.5}>
+            {openingAnchorVisible && (
+              <Tooltip label="Jump to the first new message among the messages loaded when this chat opened. Earlier messages may be outside this window." maxW="260px">
+                <Button size="sm" aria-label="Jump to first new message in loaded messages"
+                  bg="surface.raised" color="ink.base" boxShadow="pop" border="1px solid"
+                  borderColor="surface.border" borderRadius="full" _hover={{ bg: "surface.hover" }}
+                  onClick={() => {
+                    if (!active.current || !canSend || openingAnchor == null || !timelineIds.has(openingAnchor)) return;
+                    const row = scrollRef.current?.querySelector<HTMLElement>(`[data-chat-row="${openingAnchor}"]`);
+                    row?.focus({ preventScroll: true });
+                    row?.scrollIntoView({ block: "center" });
+                  }}>
+                  New when opened
+                </Button>
+              </Tooltip>
+            )}
+            {showJump && (
+              <Tooltip label="Jump to latest">
+                <IconButton
+                  aria-label="Jump to latest message"
+                  icon={<VscArrowDown />}
+                  size="sm"
+                  className="cx-pop"
+                  borderRadius="full"
+                  bg="surface.raised"
+                  color="ink.base"
+                  boxShadow="pop"
+                  border="1px solid"
+                  borderColor="surface.border"
+                  _hover={{ bg: "surface.hover" }}
+                  onClick={() => {
+                    setShowJump(false);
+                    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+                  }}
+                />
+              </Tooltip>
+            )}
+          </HStack>
         )}
       </Flex>
 
