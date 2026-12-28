@@ -1,0 +1,41 @@
+name: registry-release-smoke
+
+# Only after the image workflow has reported the exact public digest.
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: 'Verified public Nodarc image digest (sha256:...)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  refuse-other-smoke-targets:
+    if: github.repository != 'AnshRoshan/Nodarc' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: |
+          echo 'Run this check only from AnshRoshan/Nodarc main.' >&2
+          exit 1
+
+  smoke:
+    if: github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.14.0'
+
+      - name: Pull the exact Nodarc image anonymously and verify disposable data persistence
+        env:
+          RELEASE_DIGEST: ${{ inputs.digest }}
+        run: node scripts/registry-release-smoke.mjs "$RELEASE_DIGEST"

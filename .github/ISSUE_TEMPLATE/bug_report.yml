@@ -1,0 +1,52 @@
+name: Bug report
+description: Something isn't working as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please **do not** include secrets, real
+        passwords, or private data. Do not file security issues publicly. See SECURITY.md for private reporting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to '...'
+        2. Click on '...'
+        3. See error
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Source commit / image digest
+      description: Use the exact source commit SHA, or the full image reference with its immutable sha256 digest.
+    validations:
+      required: false
+  - type: dropdown
+    id: how-run
+    attributes:
+      label: How are you running Nodarc?
+      options:
+        - Prebuilt image (docker run / docker compose)
+        - Built from source (Docker)
+        - Built from source (native)
+        - Dev loop (docker-compose.dev.yml)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Share only relevant, redacted container or browser-console output.
+      render: shell
+    validations:
+      required: false

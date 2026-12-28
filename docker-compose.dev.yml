@@ -1,0 +1,49 @@
+# Fast dev loop tuned for flaky/corporate networks.
+#   docker compose -f docker-compose.dev.yml up --build
+#   → open http://localhost:5173
+#
+# Backend: the compiled prod image (Rust is built at image-build time via
+#   BuildKit, which has reliable networking — no crates.io access at runtime).
+#   Rebuilt only when you change Rust: re-run with --build.
+# Frontend: Vite hot-reload — edit a .tsx and the browser updates instantly,
+#   no rebuild. This is the hot path while building UI.
+#
+# One-time prerequisite (builds the wasm package onto the host so the frontend
+# container's `npm ci` works — see README):
+#   wasm-pack build rustpad-wasm
+#
+# Stop the production compose first (both use port 3030): docker compose down
+name: nodarc-dev
+
+services:
+  nodarc-backend:
+    build:
+      context: .
+    environment:
+      RUST_LOG: info
+      SQLITE_URI: sqlite:///data/authpad.db
+      # Required on fresh installs only. Existing accounts are never reseeded.
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+    volumes:
+      - nodarc-data:/data
+    ports:
+      - "127.0.0.1:3030:3030"
+
+  nodarc-frontend:
+    image: node:lts-alpine
+    working_dir: /app
+    environment:
+      VITE_PROXY_TARGET: http://nodarc-backend:3030
+    command: sh -c "npm ci && npm run dev"
+    volumes:
+      - .:/app
+      - nodarc-node-modules:/app/node_modules
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      - nodarc-backend
+
+volumes:
+  nodarc-data:
+  nodarc-node-modules:

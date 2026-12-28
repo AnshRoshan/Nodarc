@@ -1,0 +1,31 @@
+# Private, loopback-only workspace. Local source: docker compose up --build
+# Already pulled a verified digest? Set NODARC_IMAGE, then use up --no-build.
+# Set ADMIN_PASSWORD on first boot, then open http://localhost:3030.
+# For side-by-side review use NODARC_HTTP_PORT=3031, retaining the new volume.
+name: nodarc-local
+
+services:
+  nodarc:
+    image: ${NODARC_IMAGE:-nodarc:local}
+    pull_policy: never
+    restart: unless-stopped
+    build:
+      context: .
+    ports:
+      # Bind to localhost only — never exposed to the LAN or public internet.
+      - target: 3030
+        published: "${NODARC_HTTP_PORT:-3030}"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    environment:
+      RUST_LOG: info
+      EXPIRY_DAYS: "1"
+      # Required on fresh installs only. Existing accounts are never reseeded.
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+    volumes:
+      # Persist the SQLite database (users, sessions, workspaces, files).
+      - nodarc-data:/data
+
+volumes:
+  nodarc-data:

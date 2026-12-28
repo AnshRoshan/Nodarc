@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore Nodarc with fictional teammates in an interactive, in-memory product demonstration.">
+  <meta name="theme-color" content="#09090d">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+  <title>Try Nodarc — Interactive demo</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./demo.css">
+  <script type="module" src="./demo.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">Skip to workspace</a>
+  <header class="top shell">
+    <a class="brand" href="./index.html"><img src="./assets/pwa-192.png" alt="" width="31" height="31"> Nodarc</a>
+    <a class="return" href="./index.html">← Product overview</a>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="demo-title">
+      <div>
+        <p class="eyebrow"><i></i> INTERACTIVE DEMO · SIMULATED</p>
+        <h1 id="demo-title">Your team, in one place.</h1>
+        <p>Step inside a fictional design studio. Send a message, find a conversation, or edit a shared idea.</p>
+      </div>
+      <div class="demo-note">
+        <strong>Just visiting.</strong>
+        <p>No account, real teammates, or server connection. Changes stay in this open page and disappear when reset or reloaded. Use fictional content only.</p>
+      </div>
+    </section>
+    <section id="workspace" class="workspace" aria-label="Interactive sample workspace">
+      <header class="workspace-top">
+        <div class="workspace-name"><span class="team-icon" aria-hidden="true">FS</span><div><strong>Field Studio</strong><small>Sample workspace</small></div></div>
+        <span class="local-badge"><i></i> Local simulation</span>
+        <button type="button" id="reset" class="ghost">Reset demo</button>
+      </header>
+      <div class="workspace-grid">
+        <aside class="sidebar" aria-label="Workspace navigation">
+          <div class="sidebar-label">Conversations</div>
+          <nav aria-label="Sample conversations" class="route-list">
+            <button type="button" data-route="launch"><span aria-hidden="true">#</span> Launch planning</button>
+            <button type="button" data-route="general"><span aria-hidden="true">#</span> General</button>
+            <button type="button" data-route="mira"><span aria-hidden="true" class="mini-avatar violet">M</span> Mira Chen</button>
+          </nav>
+          <div class="sidebar-label">Shared files</div>
+          <nav aria-label="Sample shared files" class="route-list">
+            <button type="button" data-route="brief"><span aria-hidden="true">▤</span> Launch brief</button>
+            <button type="button" data-route="board"><span aria-hidden="true">◇</span> Idea board</button>
+          </nav>
+          <div class="profile"><span class="avatar coral" aria-hidden="true">A</span><span><strong>Ari · You</strong><small>Fictional member</small></span></div>
+        </aside>
+        <section class="panel" aria-labelledby="panel-title">
+          <header class="panel-top"><div><p id="panel-kind" class="overline"></p><h2 id="panel-title" tabindex="-1"></h2><p id="panel-description"></p></div></header>
+          <section id="chat-view" aria-label="Conversation">
+            <div class="search-line">
+              <label class="sr-only" for="search">Search this conversation</label>
+              <div class="search-box"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Find a message…" autocomplete="off" spellcheck="false" maxlength="160"></div>
+              <button type="button" id="clear-search" class="ghost" hidden>Clear</button>
+              <button type="button" id="search-button" class="ghost">Search</button>
+            </div>
+            <p id="search-status" class="quiet-status" aria-live="polite"></p>
+            <ol id="messages" class="messages" aria-label="Messages"></ol>
+            <div class="compose">
+              <div id="reply-strip" class="reply-strip" hidden><div><strong>Replying to <span id="reply-author"></span></strong><p id="reply-preview"></p></div><button type="button" id="cancel-reply" class="ghost">Cancel reply</button></div>
+              <label for="message" class="sr-only">Write a sample message</label>
+              <textarea id="message" rows="2" placeholder="Write a message…" autocomplete="off" spellcheck="false" maxlength="800"></textarea>
+              <div class="compose-foot"><small>Only you can see this demo.</small><button type="button" id="send" class="primary" disabled>Send <span aria-hidden="true">↗</span></button></div>
+            </div>
+          </section>
+          <section id="brief-view" aria-label="Sample document" hidden>
+            <div class="file-banner"><span aria-hidden="true">▤</span><div><strong>Launch brief.md</strong><p>Try editing a shared file locally.</p></div></div>
+            <label class="sr-only" for="document">Launch brief document</label>
+            <textarea id="document" class="doc-editor" spellcheck="false" autocomplete="off" maxlength="4000"></textarea>
+            <div class="file-foot"><span id="doc-status" aria-live="polite">Sample file · local editor</span><button type="button" id="save-document" class="primary">Save sample changes</button></div>
+          </section>
+          <section id="board-view" aria-label="Sample whiteboard" hidden>
+            <p class="board-caption">A simplified sketch board. Add or remove notes to arrange your team's ideas.</p>
+            <div id="board" class="board" aria-label="Whiteboard notes"></div>
+            <div class="board-compose"><label class="sr-only" for="board-note">New board note</label><input id="board-note" autocomplete="off" spellcheck="false" maxlength="100" placeholder="Add a sample idea…"><button type="button" id="add-note" class="primary" disabled>Add note</button></div>
+          </section>
+          <noscript><p class="noscript">Enable JavaScript to explore this entirely local interactive demo.</p></noscript>
+        </section>
+        <aside class="context" aria-label="Workspace context">
+          <section class="context-section">
+            <div class="context-heading"><h3>Team</h3><span>3 fictional members</span></div>
+            <ul class="people">
+              <li><span class="avatar violet" aria-hidden="true">M</span><span><strong>Mira Chen</strong><small>Design lead</small></span></li>
+              <li><span class="avatar blue" aria-hidden="true">S</span><span><strong>Sam Patel</strong><small>Engineer</small></span></li>
+              <li><span class="avatar coral" aria-hidden="true">A</span><span><strong>Ari · You</strong><small>Collaborator</small></span></li>
+            </ul>
+          </section>
+          <section class="context-section" id="pins-section"><div class="context-heading"><h3>Pinned messages</h3><span id="pin-count"></span></div><div id="pins"></div></section>
+          <section class="context-section">
+            <div class="context-heading"><h3>In this workspace</h3></div>
+            <button type="button" class="file-link" data-route="brief"><span aria-hidden="true">▤</span><span><strong>Launch brief</strong><small>Sample document</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" class="file-link" data-route="board"><span aria-hidden="true">◇</span><span><strong>Idea board</strong><small>Sample whiteboard</small></span><span aria-hidden="true">›</span></button>
+          </section>
+        </aside>
+      </div>
+      <footer class="workspace-footer"><span>DEMO / FIELD STUDIO</span><span>Illustrative single-browser session. No live multi-user synchronization.</span></footer>
+    </section>
+    <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+    <footer class="page-footer"><p>The real Nodarc runs on infrastructure you control.</p><a href="./index.html#self-host">Explore self-hosting <span aria-hidden="true">↗</span></a></footer>
+  </main>
+</body>
+</html>
