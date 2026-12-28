@@ -51,6 +51,8 @@ import {
 } from "react-icons/lu";
 import {
   VscArrowDown,
+  VscBell,
+  VscBellSlash,
   VscCheck,
   VscClearAll,
   VscClose,
@@ -695,6 +697,7 @@ type Props = {
   // chat pane stay in sync (wallpaper / font size / enter-to-send).
   prefs: ChatPrefs;
   onPrefsChange: (p: ChatPrefs) => void;
+  alertMute?: { muted: boolean; toggle: () => void };
 };
 
 function CopyButton({ text }: { text: string }) {
@@ -774,6 +777,7 @@ function ChatSession({
   canClearGroup,
   prefs,
   onPrefsChange: setPrefs,
+  alertMute,
 }: Props & { onDenied: () => void }) {
   const toast = useToast();
   const fontSize = FONT_SIZES[prefs.fontSize];
@@ -1856,7 +1860,7 @@ function ChatSession({
           </Box>
         </Flex>
         {/* Settings moved to the sidebar next to the wallpaper picker. */}
-        <Flex align="center" gap={2.5} flexShrink={0}>
+        <Flex align="center" gap={{ base: 1, md: 2.5 }} flexShrink={0}>
           <Box textAlign="right" display={{ base: "none", sm: "block" }}>
             <Text
               fontSize="10.5px"
@@ -1901,6 +1905,18 @@ function ChatSession({
               setOriginalReply(null);
               setSearchOpen(true);
             }} />
+          {alertMute && <Tooltip
+            label={alertMute.muted
+              ? "Unmute alerts for this visit"
+              : "Mute pop-ups, sound and desktop alerts until you leave this organization or reload. Unread counts stay."}
+            maxW="240px">
+            <IconButton aria-label="Mute alerts for this visit" aria-pressed={alertMute.muted}
+              icon={alertMute.muted ? <VscBellSlash /> : <VscBell />}
+              size="sm" variant="ghost" color="ink.muted" isDisabled={!canSend}
+              onClick={() => {
+                if (active.current && canSend) alertMute.toggle();
+              }} />
+          </Tooltip>}
           {/* Always reserve the slot so showing/hiding it never reflows the header. */}
           <Tooltip
             label={target.kind === "group" ? "Clear chat" : "Clear conversation"}

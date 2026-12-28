@@ -79,6 +79,7 @@ import ChatChannels, { ChatTarget } from "./ChatChannels";
 import { overviewThreads, viewedOverviewKey, ChatNotificationTarget } from "./chatOverviewScope";
 import { advanceVisibleRead, chatAccessLost, resolvedChatTarget } from "./chatSessionScope";
 import { ChatDraftBank } from "./chatDraftBank";
+import { ConversationAlertMutes } from "./conversationAlertMutes";
 import { useScopedChatOverview } from "./useScopedChatOverview";
 import ChatView, {
   ChatPrefs,
@@ -217,7 +218,14 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
   const { colorMode, toggleColorMode } = useColorMode();
   const [org, setOrg] = useState<OrgData | null>(null);
   const [chatDrafts] = useState(() => new ChatDraftBank());
-  const logoutWithDraftPurge = useCallback(() => { chatDrafts.purge(); onLogout(); }, [chatDrafts, onLogout]);
+  const [alertMutes] = useState(() => new ConversationAlertMutes());
+  const [, refreshAlertMutes] = useState(0);
+  const logoutWithDraftPurge = useCallback(() => {
+    chatDrafts.purge();
+    alertMutes.clearChoices();
+    refreshAlertMutes(version => version + 1);
+    onLogout();
+  }, [chatDrafts, alertMutes, onLogout]);
   useLayoutEffect(() => () => chatDrafts.dispose(), [chatDrafts]);
   const [workspaceVisit, setWorkspaceVisit] = useState(
     () => new WorkspaceReads(null),
@@ -426,6 +434,25 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
     scope: notificationScope,
     storageKey: notificationScopeKey,
   } = useScopedChatOverview(overviewViewer, overviewOrg, orgId, api.getChatOverview, org?.groups ?? [], org?.members ?? []);
+  // Per-conversation transient alerts may be muted for this exact account
+  // and organization visit. No identifiers or preferences go to storage.
+  const alertMuteVisit = useMemo(() =>
+    overviewOrg != null && overviewViewer !== "unresolved" ? {} : null,
+    [overviewViewer, overviewOrg, me.email, me.role]);
+  const muteAvailable = useMemo(() => {
+    const keys = new Set<string>();
+    if (!alertMuteVisit || !overview || !org) return keys;
+    // Accepted overview includes every admitted group, even an empty one.
+    for (const summary of overview.gss) keys.add(`g:${summary.group_id}`);
+    // Empty DMs have no summary yet; the current roster is the admission
+    // projection, while ChatView itself requires a successful scoped read.
+    for (const member of org.members) if (member.email !== me.email) keys.add(`dm:${member.id}`);
+    return keys;
+  }, [alertMuteVisit, overview, org, me.email]);
+  useLayoutEffect(() => {
+    if (alertMutes.reconcile(alertMuteVisit, muteAvailable)) refreshAlertMutes(version => version + 1);
+  }, [alertMutes, alertMuteVisit, muteAvailable]);
+
   // Chat appearance prefs (wallpaper / font size / enter-to-send) — owned here
   // so the sidebar wallpaper picker and the chat pane share one source of truth.
   const [rawChatPrefs, setRawChatPrefs] = useLocalStorageState<ChatPrefs>(
@@ -580,6 +607,30 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
   const selectedChatKey = resolvedChatTarget(
     overviewOrg, org?.groups ?? [], org?.members ?? [], chatGroupId, chatTarget,
   );
+  const muteSelection = useRef<{ visit: object | null; key: string | null }>({ visit: null, key: null });
+  muteSelection.current = { visit: alertMuteVisit, key: selectedChatKey };
+  function toggleSelectedAlertMute() {
+    const key = selectedChatKey;
+    if (!key || !alertMuteVisit || !muteAvailable.has(key) ||
+        notificationScopeRef.current !== notificationScope ||
+        muteSelection.current.visit !== alertMuteVisit || muteSelection.current.key !== key) return;
+    const muted = alertMutes.toggle(alertMuteVisit, key);
+    if (muted == null) return;
+    refreshAlertMutes(version => version + 1);
+    if (muted) {
+      // Close only this thread's existing transient alerts. The passive
+      // inbox, unread summaries and read markers are intentionally untouched.
+      notificationToasts.current.forEach((threadKey, id) => {
+        if (threadKey === key) {
+          notificationToasts.current.delete(id);
+          toast.close(id);
+        }
+      });
+      const desktop = desktopNotifications.current.get(key);
+      desktopNotifications.current.delete(key);
+      desktop?.close();
+    }
+  }
   const openChatKey = section === "chat" && !settingsOpen && detailVisible ? selectedChatKey : null;
   const onChatSeen = useCallback((id: number) => {
     if (!openChatKey || notificationScopeRef.current !== notificationScope ||
@@ -654,6 +705,7 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
       // preference back on does not replay messages observed while disabled.
       const prevId = notifiedRef.current[key] ?? 0;
       if (!advanceNotificationWatermark(notifiedRef.current, key, s.last_id)) return;
+      if (alertMutes.isMuted(alertMuteVisit, key)) return;
       if (s.last_sender === myId || notifPrefsRef.mode === "silent") return;
       const mention = notificationMention(s.body, meMember, o?.members ?? [], isWs);
       // Mentions-only mode: ignore everything that isn't aimed at me.
@@ -1854,6 +1906,10 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
       }
       prefs={chatPrefs}
       onPrefsChange={setRawChatPrefs}
+      alertMute={alertMuteVisit && muteAvailable.has(selectedChatKey) ? {
+        muted: alertMutes.isMuted(alertMuteVisit, selectedChatKey),
+        toggle: toggleSelectedAlertMute,
+      } : undefined}
     />
   ) : (
     <Center flex={1} role="status">Choose an available conversation.</Center>
