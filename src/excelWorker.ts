@@ -154,6 +154,32 @@ function hasWorkbookMacros(book: XLSX.WorkBook): boolean {
   );
 }
 
+// A renamed native workbook can still be opened by MIME. Do not rely on its
+// filename to distinguish BIFF/OLE or a zipped workbook from plain CSV.
+function workbookContainer(buf: ArrayBuffer): "legacy" | "zip" | "other" {
+  const b = new Uint8Array(buf, 0, Math.min(buf.byteLength, 8));
+  const compound = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  if (compound.every((v, i) => b[i] === v)) return "legacy";
+  if (b.length >= 4 && b[0] === 0x09 && [0x00, 0x02, 0x04, 0x08].includes(b[1])) return "legacy";
+  if (b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) return "zip";
+  return "other";
+}
+
+// Inspect stored worksheet cells, including other and hidden sheets. The
+// parse result is only a hint: on Save we check the fully parsed source.
+function hasStoredFormulas(book: XLSX.WorkBook): boolean {
+  for (const name of book.SheetNames) {
+    const sheet = book.Sheets[name];
+    if (!sheet) continue;
+    for (const key in sheet) {
+      if (key.startsWith("!") || !Object.prototype.hasOwnProperty.call(sheet, key)) continue;
+      const cell = sheet[key];
+      if (typeof cell?.f === "string" || typeof cell?.F === "string") return true;
+    }
+  }
+  return false;
+}
+
 // Both open and save return the same bounded display representation. Saving
 // already has the edited in-memory workbook; don't parse the serialized bytes
 // a second time or send a full workbook to the main thread.
@@ -209,6 +235,7 @@ function previewWorkbook(workbook: XLSX.WorkBook, parsedRowLimit = Infinity) {
   return {
     sheets,
     omittedSheets: Math.max(0, workbook.SheetNames.length - MAX_SHEETS),
+    hasFormulas: hasStoredFormulas(workbook),
   };
 }
 
@@ -228,6 +255,19 @@ function saveWorkbook(req: SaveRequest) {
   // caller, must never turn a macro workbook into a macro-free replacement.
   if (hasWorkbookMacros(workbook)) {
     throw new Error("Macro-enabled workbooks are read-only here.");
+  }
+  const structural = Object.values(req.ops ?? {}).some(ops => ops.length > 0);
+  const container = workbookContainer(req.buf);
+  const legacy = container === "legacy" || req.bookType === "xls";
+  const toCsv = container === "zip" && req.bookType === "csv";
+  if ((legacy || toCsv || (req.bookType !== "csv" && structural)) && hasStoredFormulas(workbook)) {
+    if (legacy) {
+      throw new Error("Formula-bearing legacy XLS workbooks are read-only here. The XLS writer would replace formulas with cached values. Download the original to edit in a spreadsheet app.");
+    }
+    if (toCsv) {
+      throw new Error("Saving this workbook as CSV would discard its formulas. Download the original to edit in a spreadsheet app.");
+    }
+    throw new Error("Row and column changes cannot be saved in a workbook with formulas because references may become stale. No changes were sent.");
   }
   for (const [sheetName, ops] of Object.entries(req.ops ?? {})) {
     for (const op of ops) {
@@ -294,7 +334,7 @@ self.addEventListener("message", (event: MessageEvent) => {
       sheetRows: PARSED_ROW_LIMIT,
     });
     ctx.postMessage({
-      id: req.id, ok: true, hasMacros: hasWorkbookMacros(workbook),
+      id: req.id, ok: true, hasMacros: hasWorkbookMacros(workbook), container: workbookContainer(buf),
       ...previewWorkbook(workbook, PARSED_ROW_LIMIT),
     });
   } catch (error) {

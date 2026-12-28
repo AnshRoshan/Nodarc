@@ -1,4 +1,4 @@
-// Manual mounted regression. Install esbuild and Playwright in a separate
+// Manual mounted regression. Install esbuild and playwright-core in a separate
 // test toolchain; NODE_PATH=<test modules> node scripts/macro-workbook-browser.mjs.
 // Optional CORTEX_TEST_CHROMIUM overrides the local browser executable.
 import assert from "node:assert/strict";
@@ -7,14 +7,15 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { legacyFormulaFixture, xlsxFormulaFixture } from "../tests/fixtures/formula-workbook.mjs";
 
 const require = createRequire(import.meta.url);
-const { build } = require("esbuild"), { chromium } = require("playwright");
+const { build } = require("esbuild"), { chromium } = require("playwright-core");
 const XLSX = require("xlsx");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const opts = { bundle: true, write: false, platform: "browser", format: "esm",
   jsx: "automatic", target: "es2022", absWorkingDir: root,
-  nodePaths: [dirname(dirname(require.resolve("react/package.json"))), dirname(dirname(require.resolve("xlsx/package.json")))],
+  nodePaths: [dirname(dirname(require.resolve("react/package.json"))), dirname(dirname(require.resolve("xlsx")))],
   define: { "process.env.NODE_ENV": '"production"' } };
 const [app, worker] = await Promise.all([
   build({ ...opts, stdin: { loader: "jsx", resolveDir: root, contents: `
@@ -33,11 +34,21 @@ function workbook(withMarker) {
   if (withMarker) wb.vbaraw = new Uint8Array([1, 2, 3, 4]); // inert bytes only
   return XLSX.write(wb, { type: "buffer", bookType: withMarker ? "xlsm" : "xlsx" });
 }
-let data = workbook(true), writes = 0;
-const server = createServer((req, res) => {
+let data = workbook(true), writes = 0, allowWrite = false;
+const server = createServer(async (req, res) => {
   const path = req.url.split("?")[0];
   const send = (type, bytes) => { res.writeHead(200, { "Content-Type": type }); res.end(bytes); };
-  if (req.method !== "GET") { writes++; res.writeHead(405).end(); return; }
+  if (req.method !== "GET") {
+    writes++;
+    if (!allowWrite || req.method !== "PUT" || path !== "/api/files/1/blob") {
+      res.writeHead(405).end(); return;
+    }
+    assert.equal(req.headers["x-cortex-revision"],"0");
+    const chunks=[];
+    for await (const chunk of req) chunks.push(chunk);
+    data=Buffer.concat(chunks);
+    return send("application/json",JSON.stringify({ok:true,revision:1}));
+  }
   if (path === "/") return send("text/html", '<main id="root"></main><script type="module" src="/app.js"></script>');
   if (path === "/app.js") return send("text/javascript", app.outputFiles[0].contents);
   if (path === "/excelWorker") return send("text/javascript", worker.outputFiles[0].contents);
@@ -84,8 +95,59 @@ try {
   await formula.fill("Local edit");
   assert.equal(await save.isEnabled(), true);
   assert.equal(await page.getByText(/Read-only preview: saving this workbook here/).count(), 0);
-  assert.equal(writes, 0); assert.deepEqual(errors, []);
-  console.log("PASS: macro extension, MIME and content previews cannot edit; original downloads match; ordinary XLSX remains editable.");
+  assert.equal(writes, 0);
+
+  // A genuine BIFF8 formula cannot be round-tripped by the XLS writer.
+  data=legacyFormulaFixture();
+  for (const name of ["Legacy.xls", "Renamed.xlsx"]) {
+    await visit(name);
+    await page.getByText(/Read-only preview: to preserve formulas in legacy XLS/).waitFor();
+    assert.equal(await formula.getAttribute("readonly"), "");
+    assert.equal(await save.count(),0);
+    assert.equal(await page.getByRole("button", {name:"+ Row",exact:true}).count(),0);
+    const legacyDownload=page.waitForEvent("download");
+    await page.getByRole("button",{name:"Download shared spreadsheet file"}).click();
+    assert.deepEqual(await readFile(await (await legacyDownload).path()),data);
+    assert.equal(writes,0);
+  }
+  data=xlsxFormulaFixture();
+  await visit("Misnamed.csv", "text/csv");
+  await page.getByText(/Read-only preview: saving this workbook as CSV would discard its formulas/).waitFor();
+  assert.equal(await save.count(),0);
+  assert.equal(writes,0);
+
+  // A cross-sheet formula prevents structural actions on a different sheet,
+  // not ordinary input changes to an XLSX.
+  data=xlsxFormulaFixture();
+  await visit("Calculations.xlsx");
+  await page.getByText(/You can edit cell values, but row and column changes are unavailable/).waitFor();
+  assert.equal(await page.getByRole("button",{name:"+ Row",exact:true}).count(),0);
+  const amount=page.getByRole("cell",{name:"4",exact:true});
+  await amount.click({button:"right"});
+  assert.equal(await page.getByRole("menuitem",{name:"Insert row above"}).count(),0);
+  await page.keyboard.press("Escape");
+  await amount.click();
+  await formula.fill("7");
+  allowWrite=true;
+  await save.click();
+  await page.getByText("Spreadsheet saved",{exact:true}).waitFor();
+  allowWrite=false;
+  const reopened=XLSX.read(data);
+  assert.equal(reopened.Sheets.Data.A2.v,7);
+  assert.equal(reopened.Sheets.Totals.A1.f,"SUM(Data!A2:A3)");
+  assert.equal(writes,1);
+
+  // A formula below the bounded preview cannot pre-disable the toolbar.
+  // The actual full save worker must still stop before a shared PUT.
+  data=xlsxFormulaFixture(6002);
+  await visit("Long-sheet.xlsx");
+  await page.getByRole("button",{name:"+ Row",exact:true}).click();
+  await save.click();
+  await page.getByText(/Row and column changes cannot be saved in a workbook with formulas/).waitFor();
+  assert.equal(writes,1);
+  assert.equal(await save.isEnabled(),true);
+  assert.deepEqual(errors, []);
+  console.log("PASS: macro extension, MIME and content previews cannot edit; original downloads match; native XLS formula source remains intact; ordinary XLSX edits preserve formulas and structural refusals do not write.");
 } finally {
   await browser?.close(); server.closeAllConnections(); server.close();
 }

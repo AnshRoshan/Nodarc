@@ -188,6 +188,7 @@ type GridProps = {
   onEditsClear: () => void;
   onStructural: (op: SheetOp) => void;
   editable: boolean;
+  structuralEditable: boolean;
   search: string;
   firstRowHeader: boolean;
 };
@@ -203,6 +204,7 @@ function SheetGrid({
   onEditsClear,
   onStructural,
   editable,
+  structuralEditable,
   search,
   firstRowHeader,
 }: GridProps) {
@@ -497,7 +499,7 @@ function SheetGrid({
               { label: "Clear cells", icon: VscClearAll, onClick: clearRange },
             ]
           : []),
-        ...(editable ? structuralMenu(e, r, c).actions : []),
+        ...(structuralEditable ? structuralMenu(e, r, c).actions : []),
       ],
     });
   };
@@ -527,7 +529,7 @@ function SheetGrid({
                 icon: VscCopy,
                 onClick: () => void copyText(selectionTsv(range)),
               },
-              ...(editable ? structuralMenu(e, sheet.startRow, c).actions : []),
+              ...(structuralEditable ? structuralMenu(e, sheet.startRow, c).actions : []),
             ],
           });
         }}
@@ -664,7 +666,7 @@ function SheetGrid({
                             icon: VscCopy,
                             onClick: () => void copyText(selectionTsv(range)),
                           },
-                          ...(editable
+                          ...(structuralEditable
                             ? structuralMenu(e, r, sheet.startColumn).actions
                             : []),
                         ],
@@ -847,7 +849,7 @@ function SheetGrid({
             return `${columnName(c0)}${r0 + 1}:${columnName(c1)}${r1 + 1} · ${n.toLocaleString()} cells`;
           })()}
         </Text>
-        {editable && (
+        {structuralEditable && (
           <HStack spacing={1}>
             <Tooltip label="Insert row above selection" openDelay={400}>
               <Button
@@ -944,6 +946,13 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const [omittedSheets, setOmittedSheets] = useState(0);
   const [hasMacros, setHasMacros] = useState(false);
   const macroPreview = declaredMacroWorkbook(file.mime ?? "", name) || hasMacros;
+  const [hasFormulas, setHasFormulas] = useState(false);
+  // CSV stores literal fields; the parser may expose formula-like text as f.
+  const [container, setContainer] = useState<"legacy" | "zip" | "other">("other");
+  const formulaWorkbook = (ext !== "csv" || container !== "other") && hasFormulas;
+  const legacyFormulaPreview = (ext === "xls" || container === "legacy") && hasFormulas;
+  const formulaCsvPreview = container === "zip" && ext === "csv" && hasFormulas;
+  const readOnly = macroPreview || legacyFormulaPreview || formulaCsvPreview;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [active, setActive] = useState(0);
@@ -957,7 +966,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const loadEpoch = useRef(0);
   const renderedEpoch = loadEpoch.current;
   const canMutate = () =>
-    !macroPreview && !editLocked.current && loadEpoch.current === renderedEpoch;
+    !readOnly && !editLocked.current && loadEpoch.current === renderedEpoch;
   const [recovery, setRecovery] = useState<ArrayBuffer | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [search, setSearch] = useState("");
@@ -976,11 +985,13 @@ function SpreadsheetView({ file }: { file: FileRow }) {
     });
     worker.onmessage = (event: MessageEvent) => {
       const result = event.data as
-        | { ok: true; sheets: SheetData[]; omittedSheets: number; hasMacros: boolean }
+        | { ok: true; sheets: SheetData[]; omittedSheets: number; hasMacros: boolean; hasFormulas: boolean; container: "legacy" | "zip" | "other" }
         | { ok: false; error: string };
       if (cancelled) return;
       if (result.ok) {
         setHasMacros(result.hasMacros);
+        setHasFormulas(result.hasFormulas);
+        setContainer(result.container);
         setSheets(result.sheets);
         setOmittedSheets(result.omittedSheets);
         setActive(0);
@@ -1069,7 +1080,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   // sheet's pending edits, and update the previewed data in place so the grid
   // reflects the change immediately.
   const onStructural = (op: SheetOp) => {
-    if (!sheet || !canMutate()) return;
+    if (!sheet || !canMutate() || formulaWorkbook) return;
     const nm = sheet.name;
     setOps((prev) => ({ ...prev, [nm]: [...(prev[nm] ?? []), op] }));
     setEdits((prev) =>
@@ -1179,6 +1190,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
         buf: ArrayBuffer;
         sheets: SheetData[];
         omittedSheets: number;
+        hasFormulas: boolean;
       };
       const saved = await new Promise<SavedWorkbook>((resolve, reject) => {
         worker.onmessage = (event: MessageEvent) => {
@@ -1220,6 +1232,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
       original.current = out;
       setSheets(saved.sheets);
       setOmittedSheets(saved.omittedSheets);
+      setHasFormulas(saved.hasFormulas);
       setEdits({});
       setOps({});
       toast({ title: "Spreadsheet saved", status: "success", duration: 2000 });
@@ -1341,7 +1354,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
             {editCount + opCount === 1 ? "" : "s"}
           </Text>
         )}
-        {!macroPreview && (
+        {!readOnly && (
           <Button
             size="xs"
             leftIcon={<Icon as={VscSave} />}
@@ -1383,6 +1396,16 @@ function SpreadsheetView({ file }: { file: FileRow }) {
         </Tooltip>
       </Flex>
 
+      {!macroPreview && formulaWorkbook && (
+        <Alert status="info" py={1} fontSize="xs" flexShrink={0}>
+          <AlertIcon boxSize="14px" />
+          {legacyFormulaPreview
+            ? "Read-only preview: to preserve formulas in legacy XLS workbooks, download the original and edit it in a spreadsheet app."
+            : formulaCsvPreview
+            ? "Read-only preview: saving this workbook as CSV would discard its formulas. Download the original to edit it in a spreadsheet app."
+            : "This workbook contains formulas. You can edit cell values, but row and column changes are unavailable because formula references are not rewritten."}
+        </Alert>
+      )}
       {macroPreview && (
         <Alert status="info" py={1} fontSize="xs" flexShrink={0}>
           <AlertIcon boxSize="14px" />
@@ -1455,7 +1478,8 @@ function SpreadsheetView({ file }: { file: FileRow }) {
           onPasteCells={onPasteCells}
           onEditsClear={revert}
           onStructural={onStructural}
-          editable={!macroPreview && !saving && !recovery}
+          editable={!readOnly && !saving && !recovery}
+          structuralEditable={!readOnly && !formulaWorkbook && !saving && !recovery}
           search={search}
           firstRowHeader={firstRowHeader}
         />
