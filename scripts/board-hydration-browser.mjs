@@ -1,6 +1,8 @@
 // Manual actual-canvas regression. Install esbuild and playwright-core in a test
 // toolchain; NODE_PATH=<modules> NODARC_TEST_CHROMIUM=<chrome> node scripts/board-hydration-browser.mjs
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { defaultBoardFonts } from "./board-font-assets.mjs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +10,10 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const { build } = require("esbuild"), { chromium } = require("playwright-core");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const assets = defaultBoardFonts(root);
+// Exercise the actual deployed policy, not just a font-specific approximation.
+const server = readFileSync(resolve(root, "rustpad-server/src/lib.rs"), "utf8");
+const policy = server.match(/const CSP: &str = "([^"]+)";/)[1].replace(/\\\n\s*/g, " ");
 const bundle = await build({
   absWorkingDir: root, bundle: true, write: false, outdir: "out", minify: true,
   platform: "browser", format: "esm", target: "es2022", jsx: "automatic",
@@ -44,14 +50,23 @@ try {
     ["dark", null, false], ["light", null, true],
   ]) {
     const page=await browser.newPage({viewport:{width:1050,height:760}});
-    const puts=[],errors=[];
+    const puts=[],errors=[], fontUrls=[], outsideFontRequests=[];
     let rev=4, reads=0;
     let data={type:"excalidraw",version:2,elements:[],appState:background?{viewBackgroundColor:background}:{}};
     page.on("pageerror",e=>errors.push(e.message));
     await page.route("**/*", async route=>{
       const url=new URL(route.request().url());
-      if (url.origin!==origin) return route.abort();
-      if (url.pathname==="/") return route.fulfill({contentType:"text/html",body:'<link rel="stylesheet" href="/app.css"><main></main><script type="module" src="/app.js"></script>'});
+      if (url.origin!==origin) {
+        if (route.request().resourceType()==="font") outsideFontRequests.push(url.href);
+        return route.abort();
+      }
+      if (url.pathname.startsWith("/board-assets/")) {
+        const bytes=assets.get(url.pathname.slice(1));
+        if (!bytes) return route.fulfill({status:404,body:""});
+        fontUrls.push(url.pathname);
+        return route.fulfill({contentType:"font/woff2",body:bytes});
+      }
+      if (url.pathname==="/") return route.fulfill({headers:{"Content-Security-Policy":policy},contentType:"text/html",body:'<link rel="stylesheet" href="/app.css"><main></main><script type="module" src="/app.js"></script>'});
       if (url.pathname==="/app.js") return route.fulfill({contentType:"application/javascript",body:js});
       if (url.pathname==="/app.css") return route.fulfill({contentType:"text/css",body:css});
       if (url.pathname==="/api/files/7/raw" && route.request().method()==="GET") {
@@ -97,8 +112,20 @@ try {
       await page.getByTestId("color-top-pick-"+choice).last().click();
       for(let i=0;puts.at(-1).appState.viewBackgroundColor!==choice&&i<60;i++) await sleep(100);
       assert.equal(puts.at(-1).appState.viewBackgroundColor,choice);
+      // A text tool gesture should use the actual default face on-instance,
+      // without weakening CSP or depending on a third-party font request.
+      await page.keyboard.press("Escape");
+      await page.locator('label[title^="Text"]').click();
+      await canvas.click({position:{x:340,y:450}});
+      await page.keyboard.type("Workspace note"); await page.keyboard.press("Escape");
+      await page.waitForFunction(()=>[...document.fonts].some(f=>
+        f.family==="Excalifont" && f.status==="loaded"));
+      for(let i=0;!puts.at(-1).elements.some(e=>e.text==="Workspace note")&&i<60;i++) await sleep(100);
+      assert.ok(puts.at(-1).elements.some(e=>e.type==="text"&&e.fontFamily===5&&e.text==="Workspace note"));
+      assert.ok(fontUrls.length>0); assert.deepEqual(outsideFontRequests,[]);
+
     }
     assert.deepEqual(errors,[]); await page.close();
   }
-  console.log("PASS genuine Excalidraw: sparse/explicit light and dark scenes, remote revisions, received color, local rectangle and explicit color edit.");
+  console.log("PASS genuine Excalidraw: sparse/explicit light and dark scenes, remote revisions, received color, local rectangle and explicit color edit, self-hosted default face under production CSP.");
 } finally { await browser.close(); }

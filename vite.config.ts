@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import wasm from "vite-plugin-wasm";
 
+import { boardFontAssets } from "./scripts/board-font-assets.mjs";
 import { BRAND } from "./src/brand";
 import { canvasColor } from "./src/canvasPalette.ts";
 import { apiNavigation, publicWallpaperRequest } from "./src/pwaCachePolicy.ts";
@@ -25,6 +26,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
   },
   plugins: [
+    boardFontAssets(),
     {
       name: "workspace-public-assets",
       apply: "build",
@@ -88,7 +90,13 @@ export default defineConfig({
         // Precaching them charges every install for them; instead they are
         // cached on first use, so picking one offline still works afterwards.
         // The legacy 3D artwork is not shipped or installed with the workspace.
-        globIgnores: ["**/wallpaper-*.jpg", "**/cortex-hero/**", "**/retire-legacy-wallpaper-cache.js"],
+        // Drawing fonts, unlike wallpapers, use the ordinary HTTP cache.
+        globIgnores: [
+          "**/board-assets/**",
+          "**/wallpaper-*.jpg",
+          "**/cortex-hero/**",
+          "**/retire-legacy-wallpaper-cache.js",
+        ],
         runtimeCaching: [
           {
             urlPattern: publicWallpaperRequest,

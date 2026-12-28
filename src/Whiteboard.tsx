@@ -25,8 +25,15 @@ import BoardCollab, { type BoardCollaborator } from "./boardCollab";
 
 // Excalidraw ships as a large JS bundle, so load the component only when a
 // board tab opens. Its required stylesheet is imported separately above.
+function loadDrawingLibrary() {
+  // Set the library's supported asset base before its lazy font registration.
+  // Preserve a self-host operator's explicitly configured asset path.
+  const host = window as Window & { EXCALIDRAW_ASSET_PATH?: string | string[] };
+  host.EXCALIDRAW_ASSET_PATH ??= "/board-assets/";
+  return import("@excalidraw/excalidraw");
+}
 const Excalidraw = lazy(() =>
-  import("@excalidraw/excalidraw").then((module) => ({
+  loadDrawingLibrary().then((module) => ({
     default: module.Excalidraw,
   })),
 );
@@ -73,7 +80,7 @@ function parseScene(value: unknown): BoardScene {
 }
 
 async function serializeScene(scene: BoardScene) {
-  const { serializeAsJSON } = await import("@excalidraw/excalidraw");
+  const { serializeAsJSON } = await loadDrawingLibrary();
   return serializeAsJSON(
     scene.elements,
     scene.appState as Parameters<OnSceneChange>[1],
@@ -97,7 +104,7 @@ async function reconcileScenes(
   remote: BoardScene,
   preferLocalAppState: boolean,
 ) {
-  const { reconcileElements } = await import("@excalidraw/excalidraw");
+  const { reconcileElements } = await loadDrawingLibrary();
   return {
     elements: reconcileElements(
       local.elements,
