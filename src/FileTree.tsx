@@ -1,4 +1,4 @@
-import { Box, Flex, HStack, Icon, Input, Select, Text } from "@chakra-ui/react";
+import { Box, Flex, HStack, Icon, Input, Select, Text, VisuallyHidden } from "@chakra-ui/react";
 import {
   DragEvent,
   ElementType,
@@ -8,11 +8,13 @@ import {
   forwardRef,
   memo,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { FiClipboard, FiScissors } from "react-icons/fi";
 import {
   VscChevronDown,
@@ -43,7 +45,24 @@ import {
   filterExplorerFiles,
   isFolderMarker,
 } from "./explorerFilter";
+import { explorerNavigationIndex, isExplorerNavigationKey } from "./explorerKeyboard";
 import { fileIcon, folderIcon } from "./fileIcon";
+
+const ROW_SELECTOR = "button[data-explorer-row]";
+const ROW_FOCUS = { outline: "2px solid", outlineColor: "brand.400", outlineOffset: "-2px" };
+
+function navigateRows(event: KeyboardEvent<HTMLElement>) {
+  const { target, key } = event;
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey ||
+      event.ctrlKey || event.metaKey || event.shiftKey || !isExplorerNavigationKey(key) ||
+      !(target instanceof HTMLButtonElement) || !target.matches(ROW_SELECTOR)) return;
+  const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(ROW_SELECTOR));
+  const next = explorerNavigationIndex(key, rows.indexOf(target), rows.length);
+  if (next === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  rows[next].focus();
+}
 
 const BASE = 8; // left padding of the root level
 const INDENT = 12; // per-depth indentation
@@ -339,6 +358,7 @@ const FileTree = memo(
     const [rootOpen, setRootOpen] = useState(true);
     const [selected, setSelected] = useState<Set<number>>(new Set());
     const [externalOver, setExternalOver] = useState(false);
+    const helpId = useId();
     const lastClick = useRef<number | null>(null);
 
     useEffect(() => {
@@ -806,6 +826,7 @@ const FileTree = memo(
 
     const shared = {
       workspaceId: props.workspaceId,
+      filtering,
       filesInFolder: descendantsOf,
       activeFileId: props.activeFileId,
       // While filtering, every surviving branch is a match on the path to it,
@@ -838,6 +859,9 @@ const FileTree = memo(
     return (
       <>
         <Box
+          role="group"
+          aria-label="Project files"
+          onKeyDown={navigateRows}
           position="relative"
           onContextMenu={rootMenu}
           onDragOver={(e) => {
@@ -979,9 +1003,23 @@ const FileTree = memo(
             </Flex>
           </Box>
 
+          <VisuallyHidden id={helpId}>
+            Use the up and down arrow keys to browse files and folders.
+            Home and End move to the first and last visible rows.
+            Press Enter or Space to activate a row.
+          </VisuallyHidden>
           {/* Workspace root folder header */}
           <RowShell depth={0}>
             <HStack
+              as="button"
+              type="button"
+              data-explorer-row=""
+              aria-describedby={helpId}
+              aria-expanded={rootOpen || filtering}
+              aria-disabled={filtering || undefined}
+              _focusVisible={ROW_FOCUS}
+              textAlign="left"
+              w="full"
               spacing={1}
               flex={1}
               pl={`${BASE}px`}
@@ -1008,6 +1046,7 @@ const FileTree = memo(
                 flexShrink={0}
               />
               <Text
+                as="span"
                 fontWeight={700}
                 textTransform="uppercase"
                 fontSize="11px"
@@ -1101,6 +1140,7 @@ function RowShell({ depth, children }: { depth: number; children: ReactNode }) {
 }
 
 type ItemShared = {
+  filtering: boolean;
   workspaceId: number;
   filesInFolder: (path: string) => FileRow[];
   activeFileId: number | null;
@@ -1183,6 +1223,14 @@ function TreeItem(
     return (
       <RowShell depth={depth}>
         <HStack
+          as="button"
+          type="button"
+          data-explorer-row=""
+          tabIndex={-1}
+          aria-current={isOpen ? "page" : undefined}
+          _focusVisible={ROW_FOCUS}
+          textAlign="left"
+          w="full"
           draggable
           onDragStart={(e: DragEvent) => {
             const files = isSelected && selected.size > 1
@@ -1237,7 +1285,7 @@ function TreeItem(
             flexShrink={0}
             mr={1.5}
           />
-          <Text flex={1} isTruncated>
+          <Text as="span" flex={1} isTruncated>
             {node.name}
           </Text>
         </HStack>
@@ -1263,6 +1311,15 @@ function TreeItem(
           />
         ) : (
           <HStack
+            as="button"
+            type="button"
+            data-explorer-row=""
+            tabIndex={-1}
+            aria-expanded={open}
+            aria-disabled={props.filtering || undefined}
+            _focusVisible={ROW_FOCUS}
+            textAlign="left"
+            w="full"
             draggable
             onDragStart={(e: DragEvent) => {
               e.stopPropagation();
@@ -1336,7 +1393,7 @@ function TreeItem(
               flexShrink={0}
               mr={1.5}
             />
-            <Text flex={1} fontWeight={500} isTruncated>
+            <Text as="span" flex={1} fontWeight={500} isTruncated>
               {node.name}
             </Text>
           </HStack>
@@ -1428,6 +1485,10 @@ function ShowMoreRow({
       ))}
       <HStack
         as="button"
+        type="button"
+        data-explorer-row=""
+        tabIndex={-1}
+        _focusVisible={ROW_FOCUS}
         pl={`${BASE + depth * INDENT}px`}
         pr={2}
         py={0.5}
@@ -1439,11 +1500,20 @@ function ShowMoreRow({
         fontSize="12px"
         w="full"
         _hover={{ bg: "surface.hover", color: "brand.300" }}
-        onClick={onShow}
+        onClick={(event) => {
+          if (event.detail !== 0) return onShow();
+          const group = event.currentTarget.closest('[role="group"]');
+          const before = group?.querySelectorAll<HTMLButtonElement>(ROW_SELECTOR);
+          if (!before) return onShow();
+          const index = Array.from(before).findIndex(row => row.isSameNode(event.currentTarget));
+          flushSync(onShow);
+          // The first newly revealed row takes the old Show more position.
+          group?.querySelectorAll<HTMLButtonElement>(ROW_SELECTOR)[index]?.focus();
+        }}
       >
         <Box w={`${CHEV}px`} flexShrink={0} />
         <Icon as={VscChevronDown} boxSize="13px" flexShrink={0} />
-        <Text>Show {hidden.toLocaleString()} more</Text>
+        <Text as="span">Show {hidden.toLocaleString()} more</Text>
       </HStack>
     </Box>
   );
