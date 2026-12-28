@@ -602,8 +602,12 @@ data key separately. An import replaces application data and signs everyone out.
 Rehearse it only on a separate test installation first.
 
 For a complete filesystem snapshot of the default `/data` layout, use the
-following Bash/POSIX shell helper. Confirm the actual named volume attached to
-this instance; Compose normally prefixes volume names with its project name.
+following Bash/POSIX shell helper. Run it on the Docker host using a local
+Unix-socket endpoint (including rootless Docker). It pins the selected endpoint
+for all operations and rejects remote SSH/TCP contexts before touching volumes.
+For a remote deployment, run the helper on that host rather than through a
+remote Docker context. Confirm the actual named volume attached to this
+instance; Compose normally prefixes volume names with its project name.
 Before stopping, you can inspect only the `/data` mount name (rather than
 printing the container environment):
 
@@ -667,9 +671,13 @@ A separate Compose proxy’s configuration and certificates are not captured. Re
 original app after the backup attempt, even if it failed. Retain the exact local
 image; this command does not archive it or pull it.
 
-The final archive path is printed only on success. A sibling `image-id` file
-records the exact **local Docker image ID** (not a registry manifest digest)
-used to read it. To rehearse with that image, set `ARCHIVE` to the printed
+The final archive path is printed only on success. For both backup modes, a
+sibling `image-id` file records the exact **local Docker image ID** (not a
+registry manifest digest) used to read it. The helper resolves any local tag
+once, runs only the pinned image ID and never retags or pulls. Older backups
+may lack the sidecar; use your trusted deployment record to select the matching
+local image ID instead of guessing from a moving tag. To rehearse with that
+image, set `ARCHIVE` to the printed
 path. Confirm the ID against your own trusted deployment record first; no
 network pull occurs and only a new volume can be used:
 
@@ -702,8 +710,8 @@ mkdir -p "$HOME/nodarc-backups" && chmod 700 "$HOME/nodarc-backups"
 sh scripts/volume-snapshot.sh backup nodarc-data "$HOME/nodarc-backups"
 ```
 
-The helper checks the existing volume and local `nodarc:local` image, refuses a
-running writer, mounts the data read-only, and archives the entire `/data` tree
+The helper checks the existing volume, pins the exact local image ID from
+`nodarc:local` before creating a container, refuses a running writer, mounts the data read-only, and archives the entire `/data` tree
 (including SQLite sidecars, keys, blobs and org databases, if present). It checks
 the compressed archive before publishing `data.tar.gz` in a private backup
 subdirectory. A failure leaves a `.part` file, not a successful backup. Restart
@@ -717,9 +725,10 @@ unused volume; the original is never mounted by restore:
 ```sh
 # Set ARCHIVE to the exact finished data.tar.gz reported above.
 # Run the matching reviewed image only after successful restore, on a private test port.
-RESTORE_VOLUME=$(sh scripts/volume-snapshot.sh restore-new "$ARCHIVE") && \
+IMAGE_ID=$(cat "$(dirname "$ARCHIVE")/image-id") &&
+RESTORE_VOLUME=$(sh scripts/volume-snapshot.sh restore-new "$ARCHIVE" "$IMAGE_ID") && \
   docker run -d --name nodarc-restore-test --pull=never \
-  -p 127.0.0.1:3031:3030 -v "$RESTORE_VOLUME:/data" nodarc:local
+  -p 127.0.0.1:3031:3030 -v "$RESTORE_VOLUME:/data" "$IMAGE_ID"
 ```
 
 Only continue if restoration succeeded. Inspect the test instance at

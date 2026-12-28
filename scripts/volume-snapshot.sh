@@ -13,6 +13,26 @@ usage() {
 }
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 
+# As in the image smoke helper, resolve the operator's selected local endpoint
+# once, then pin every operation to it. A concurrent context switch cannot
+# redirect a later volume mount, image lookup, or restore allocation.
+select_local_docker() {
+  if [ -n "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ]; then
+    endpoint=$DOCKER_HOST
+  else
+    context=$(docker context show)
+    endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$context")
+  fi
+  case "$endpoint" in
+    unix:///*) ;;
+    *) fail 'Select a local Unix-socket Docker endpoint and run this helper on the Docker host.';;
+  esac
+}
+local_docker() (
+  unset DOCKER_CONTEXT DOCKER_HOST
+  docker --host "$endpoint" "$@"
+)
+
 # The normal installation stores its 32-byte master key alongside the DB.
 # A deployment using CORTEX_DATA_KEY has intentionally different provenance:
 # acknowledge that explicitly without passing the secret to this helper.
@@ -72,16 +92,29 @@ valid_image_id() {
   [ "${#hex}" -eq 64 ]
 }
 
+# Resolve a moving local tag once. A backup-container or explicit restore
+# already supplies an immutable image ID; require the daemon to agree.
+pin_image() {
+  resolved=$(local_docker image inspect --format '{{.Id}}' "$image") ||
+    fail 'The reviewed local image is unavailable; this helper never pulls.'
+  valid_image_id "$resolved" || fail 'Docker did not report a valid local image ID.'
+  if valid_image_id "$image" && [ "$resolved" != "$image" ]; then
+    fail 'The local image does not match the requested immutable image ID.'
+  fi
+  image=$resolved
+}
+
 case "${1:-}" in
   backup|backup-container)
     [ "$#" -eq 3 ] || usage
+    valid_volume "$2" || fail 'Specify the exact existing container or data volume name.'
+    select_local_docker
     if [ "$1" = backup-container ]; then
-      valid_volume "$2" || fail 'Specify the exact existing container name or ID.'
       # One inspect result binds the app status, storage configuration, image
       # and mount to the same container. Compute the layout verdict inside
       # Docker's formatter: never output env entries, paths, or credentials.
       # The image supplies SQLITE_URI; the server fallback is relative to /app.
-      info=$(docker container inspect --format '
+      info=$(local_docker container inspect --format '
         {{- $db := false -}}{{- $ok := true -}}
         {{- range .Config.Env -}}
           {{- $name := index (split . "=") 0 -}}
@@ -111,16 +144,16 @@ case "${1:-}" in
     [ -d "$destination" ] || fail 'Create a protected backup directory first.'
     # Canonical absolute directory avoids interpreting a caller path as an option.
     destination=$(cd -- "$destination" && pwd -P)
-    docker volume inspect "$volume" >/dev/null
-    docker image inspect "$image" >/dev/null
-    running=$(docker ps --filter "volume=$volume" --format '{{.ID}}')
+    local_docker volume inspect "$volume" >/dev/null
+    pin_image
+    running=$(local_docker ps --filter "volume=$volume" --format '{{.ID}}')
     [ -z "$running" ] || fail 'Stop all containers using the data volume before taking a snapshot.'
     # The operator must also ensure no other process/writer can modify the
     # volume until the command finishes. Never claim a live copy is consistent.
     umask 077
     work=$(mktemp -d "$destination/cortex-volume.XXXXXXXX")
     partial="$work/data.tar.gz.part"
-    docker run --rm --pull=never --network none --user 0:0 \
+    local_docker run --rm --pull=never --network none --user 0:0 \
       --mount "type=volume,src=$volume,dst=/data,readonly,volume-nocopy" \
       --entrypoint /bin/sh "$image" -ec "$layout_check"'
 check_layout "$1"
@@ -131,13 +164,11 @@ tar -C "$data" -czf - .
     # A writer might have restarted after the initial check. Catch writers
     # that are still running before publishing, but this is NOT a lock:
     # an operator must keep the volume quiescent throughout the snapshot.
-    running=$(docker ps --filter "volume=$volume" --format '{{.ID}}')
+    running=$(local_docker ps --filter "volume=$volume" --format '{{.ID}}')
     [ -z "$running" ] || fail 'A container started using the data volume during the snapshot; discard the partial archive and stop all writers.'
-    if [ "$1" = backup-container ]; then
-      # Human-readable provenance, not an instruction to pull or trust an
-      # image. Restore uses it only when explicitly supplied by the operator.
-      printf '%s\n' "$image" > "$work/image-id"
-    fi
+    # Human-readable provenance for either backup mode, not an instruction
+    # to pull or trust an image. Restore uses it only when explicitly supplied.
+    printf '%s\n' "$image" > "$work/image-id"
     final="$work/data.tar.gz"
     mv "$partial" "$final"
     printf '%s\n' "$final"
@@ -152,13 +183,14 @@ tar -C "$data" -czf - .
     [ -f "$archive" ] || fail 'Provide a trusted archive from the volume snapshot helper.'
     gzip -t -- "$archive"
     tar -tzf "$archive" >/dev/null
-    docker image inspect "$image" >/dev/null
+    select_local_docker
+    pin_image
     # Docker generates a unique new volume. Do not accept an existing target
     # name from the caller. The original volume is never mounted by restore.
-    volume=$(docker volume create)
+    volume=$(local_docker volume create)
     valid_volume "$volume" || fail 'Docker did not return a valid new volume name.'
     printf 'Created isolated restore volume: %s\n' "$volume" >&2
-    docker run --rm -i --pull=never --network none --user 0:0 \
+    local_docker run --rm -i --pull=never --network none --user 0:0 \
       --mount "type=volume,src=$volume,dst=/data,volume-nocopy" \
       --entrypoint /bin/sh "$image" -ec "$layout_check"'
 test -z "$(ls -A "$data")"
