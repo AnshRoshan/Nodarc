@@ -71,6 +71,7 @@ try {
   const cell = page.getByRole("cell", { name: "Original", exact: true });
   const formula = page.getByRole("textbox", { name: "Formula bar" });
   const save = page.getByRole("button", { name: "Save", exact: true });
+  const editedCopy=page.getByRole("button",{name:"Download edited workbook",exact:true});
   for (const [name, mime, marker] of [
     ["Budget.XLSM", "", false],                         // declared extension
     ["Budget.bin", "application/vnd.ms-excel.sheet.macroEnabled.12", false], // declared MIME
@@ -83,6 +84,7 @@ try {
     assert.equal(await formula.getAttribute("readonly"), "");
     assert.equal(await cell.locator("input").count(), 0);
     assert.equal(await save.count(), 0);
+    assert.equal(await editedCopy.count(),0);
     assert.equal(await page.getByRole("button", { name: "+ Row", exact: true }).count(), 0);
     const pending = page.waitForEvent("download");
     await page.getByRole("button", { name: "Download shared spreadsheet file" }).click();
@@ -105,6 +107,7 @@ try {
     await page.getByText(/Read-only preview: to preserve formulas in legacy XLS/).waitFor();
     assert.equal(await formula.getAttribute("readonly"), "");
     assert.equal(await save.count(),0);
+    assert.equal(await editedCopy.count(),0);
     assert.equal(await page.getByRole("button", {name:"+ Row",exact:true}).count(),0);
     const legacyDownload=page.waitForEvent("download");
     await page.getByRole("button",{name:"Download shared spreadsheet file"}).click();
@@ -147,6 +150,15 @@ try {
   await page.getByText(/Row and column changes cannot be saved in a workbook with formulas/).waitFor();
   assert.equal(writes,1);
   assert.equal(await save.isEnabled(),true);
+  // Local download uses the same authoritative structural formula guard.
+  const beforeBlockedCopy=writes, unexpected=[];
+  const recordDownload=d=>unexpected.push(d.suggestedFilename());
+  page.on("download",recordDownload);
+  await editedCopy.click();
+  await page.waitForFunction(()=>[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Download edited workbook"&&!b.disabled));
+  assert.deepEqual(unexpected,[]);
+  page.off("download",recordDownload);
+  assert.equal(writes,beforeBlockedCopy);
   // MIME-only XLS, XLSX and CSV must never silently change their file
   // format after an edit. Check actual bytes written and reopened values.
   for (const [type, name, mime] of [
@@ -194,6 +206,7 @@ try {
       await visit("Mislabeled.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       await page.getByText(/Read-only preview: the file's original format cannot be safely saved/).waitFor();
       assert.equal(await save.count(),0);
+    assert.equal(await editedCopy.count(),0);
       const originalDownload=page.waitForEvent("download");
       await page.getByRole("button",{name:"Download shared spreadsheet file"}).click();
       assert.deepEqual(await readFile(await (await originalDownload).path()),lastShared);

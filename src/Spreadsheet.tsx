@@ -27,6 +27,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,7 +53,7 @@ import { FileRow, rawUrl } from "./api";
 import { SheetOp } from "./excelWorker";
 import { clipboardField, parseGridPaste } from "./spreadsheetClipboard";
 import { matchingPreviewRows } from "./spreadsheetSearch";
-import { workbookEditValue } from "./spreadsheetEditValue";
+import { serializeEditedWorkbook, workbookCopyName } from "./spreadsheetSerialization";
 import { intendedWorkbookFormat, type WorkbookFormat, type WorkbookSource } from "./spreadsheetFormat";
 import { columnName, previewCsvRange, serializePreviewCsv } from "./spreadsheetPreviewCsv";
 
@@ -920,6 +921,10 @@ function SheetGrid({
 }
 
 function SpreadsheetView({ file }: { file: FileRow }) {
+  return <WorkbookVisit key={JSON.stringify([file.workspace_id, file.id, file.doc_id])} file={file} />;
+}
+
+function WorkbookVisit({ file }: { file: FileRow }) {
   const toast = useToast();
   const name = file.path.split("/").pop() ?? file.path;
   const outputFormat = intendedWorkbookFormat(name, file.mime ?? "");
@@ -945,6 +950,8 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const [edits, setEdits] = useState<SheetEdits>({});
   const [ops, setOps] = useState<Record<string, SheetOp[]>>({});
   const [saving, setSaving] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const copyRequest = useRef<AbortController | null>(null);
   // The worker and the server acknowledge the same immutable edit batch.
   // A delayed clipboard/menu action must not mutate it while a save is pending
   // or after a conflict; the lock is held until the next authorized load.
@@ -952,7 +959,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const loadEpoch = useRef(0);
   const renderedEpoch = loadEpoch.current;
   const canMutate = () =>
-    !readOnly && !editLocked.current && loadEpoch.current === renderedEpoch;
+    !readOnly && !editLocked.current && !copyRequest.current && loadEpoch.current === renderedEpoch;
   const [recovery, setRecovery] = useState<{bytes: ArrayBuffer; format: WorkbookFormat} | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [search, setSearch] = useState("");
@@ -963,6 +970,16 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const original = useRef<ArrayBuffer | null>(null);
   // Bumped only after the user explicitly discards a conflicted local copy.
   const [reloadKey, setReloadKey] = useState(0);
+
+  // No stale asynchronous copy may trigger a download after this workbook
+  // visit ends, a file is renamed, or an authorized reload starts.
+  useLayoutEffect(() => {
+    setCopying(false);
+    return () => {
+      copyRequest.current?.abort();
+      copyRequest.current = null;
+    };
+  }, [file.id, file.workspace_id, file.doc_id, file.path, file.kind, file.mime, reloadKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1156,50 +1173,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
     let attempted: {bytes: ArrayBuffer; format: WorkbookFormat} | null = null;
     let conflicted = false;
     try {
-      const editPayload: Record<
-        string,
-        { row: number; col: number; value: string | number | boolean }[]
-      > = {};
-      for (const [sheetName, cells] of Object.entries(edits)) {
-        const list = Object.entries(cells).map(([key, value]) => {
-          const [r, c] = key.split(":").map(Number);
-          return { row: r, col: c, value: workbookEditValue(value) };
-        });
-        if (list.length) editPayload[sheetName] = list;
-      }
-      const worker = new Worker(new URL("./excelWorker", import.meta.url), {
-        type: "module",
-      });
-      // Transfer a copy: if the save fails or conflicts, the original stays
-      // usable for the next attempt.
-      const transferable = buf.slice(0);
-      type SavedWorkbook = {
-        buf: ArrayBuffer;
-        sheets: SheetData[];
-        omittedSheets: number;
-        hasFormulas: boolean;
-      };
-      const saved = await new Promise<SavedWorkbook>((resolve, reject) => {
-        worker.onmessage = (event: MessageEvent) => {
-          const result = event.data as
-            | ({ ok: true } & SavedWorkbook)
-            | { ok: false; error: string };
-          if (result.ok) resolve(result);
-          else reject(new Error(result.error));
-        };
-        worker.onerror = () => reject(new Error("Failed to save spreadsheet"));
-        worker.postMessage(
-          {
-            id: 2,
-            cmd: "save",
-            buf: transferable,
-            edits: editPayload,
-            ops,
-            bookType: outputFormat,
-          },
-          [transferable],
-        );
-      }).finally(() => worker.terminate());
+      const saved = await serializeEditedWorkbook(buf, edits, ops, outputFormat);
       const out = saved.buf;
       if (binary) {
         attempted = {bytes: out, format: outputFormat};
@@ -1243,19 +1217,48 @@ function SpreadsheetView({ file }: { file: FileRow }) {
     }
   };
 
-  const downloadRecovery = () => {
-    if (!recovery) return;
-    // Name the recovery copy by the actual encoding used by the worker.
-    const suffix = recovery.format;
-    const blob = new Blob([recovery.bytes], { type: "application/octet-stream" });
+  const downloadLocalWorkbook = (prepared: {bytes: ArrayBuffer; format: WorkbookFormat}) => {
+    // Name the local copy by the actual encoding used by the worker.
+    const blob = new Blob([prepared.bytes], { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${name.replace(/\.[^.]+$/, "")}-unsaved-copy.${suffix}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    a.download = workbookCopyName(name, prepared.format);
+    try {
+      document.body.appendChild(a);
+      a.click();
+    } finally {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const downloadRecovery = () => {
+    if (recovery) downloadLocalWorkbook(recovery);
+  };
+
+  const downloadEditedWorkbook = async () => {
+    if (!dirty || !sheet || !canMutate() || !outputFormat || sourceFormat !== outputFormat) return;
+    const buf = original.current;
+    if (!buf) return;
+    const request = new AbortController();
+    copyRequest.current = request;
+    setCopying(true);
+    const current = () => copyRequest.current === request && !request.signal.aborted;
+    try {
+      const prepared = await serializeEditedWorkbook(buf, edits, ops, outputFormat, request.signal);
+      if (current()) downloadLocalWorkbook({bytes:prepared.buf, format:outputFormat});
+    } catch (e) {
+      if (current()) toast({
+        title:e instanceof Error ? e.message : "Workbook copy failed",
+        status:"error", duration:4000,
+      });
+    } finally {
+      if (current()) {
+        copyRequest.current = null;
+        setCopying(false);
+      }
+    }
   };
 
   const discardAndReload = () => {
@@ -1304,6 +1307,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
       {/* Toolbar */}
       <Flex
         align="center"
+        wrap="wrap"
         gap={3}
         px={3}
         py={1.5}
@@ -1346,11 +1350,24 @@ function SpreadsheetView({ file }: { file: FileRow }) {
             size="xs"
             leftIcon={<Icon as={VscSave} />}
             isLoading={saving}
-            isDisabled={!dirty || !!recovery}
+            isDisabled={!dirty || !!recovery || copying}
             onClick={() => void save()}
           >
             Save
           </Button>
+        )}
+        {!readOnly && !recovery && (
+          <Tooltip label="Download all sheets with your local edits, without saving the shared file" openDelay={300}>
+            <Button
+              size="xs" variant="ghost"
+              leftIcon={<Icon as={VscDesktopDownload} />}
+              isLoading={copying}
+              isDisabled={!dirty || saving}
+              onClick={() => void downloadEditedWorkbook()}
+            >
+              Download edited workbook
+            </Button>
+          </Tooltip>
         )}
         <Tooltip label="Download loaded preview, including local edits in range" openDelay={300}>
           <Button
@@ -1471,8 +1488,8 @@ function SpreadsheetView({ file }: { file: FileRow }) {
           onPasteCells={onPasteCells}
           onEditsClear={revert}
           onStructural={onStructural}
-          editable={!readOnly && !saving && !recovery}
-          structuralEditable={!readOnly && !formulaWorkbook && !saving && !recovery}
+          editable={!readOnly && !saving && !copying && !recovery}
+          structuralEditable={!readOnly && !formulaWorkbook && !saving && !copying && !recovery}
           search={search}
           firstRowHeader={firstRowHeader}
         />

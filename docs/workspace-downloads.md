@@ -36,3 +36,15 @@ silently cut. An empty or unparsed range has no preview download. The separate
 shared-file download reads the complete currently saved file from the server,
 not unsaved local changes. CSV export changes neither the saved file nor the
 local editing state.
+
+When there are unsaved workbook edits, **Download edited workbook** prepares
+a separate local copy of all sheets using the same guarded XLS, XLSX or CSV
+writer as Save. It includes pending cell edits and supported row/column
+operations, including preserved data beyond the preview. It does not reread
+or update the shared file, commit a revision, or clear local edits. A filename
+ending in `-unsaved-copy` identifies the separate file; the original format
+family and existing read-only restrictions still apply. It is a reserialized
+workbook, not an exact copy of every original formatting or Excel-specific
+feature. The existing conflict recovery action still exports the particular
+attempted save batch. Preparing an edited copy is cancelled when the file
+visit ends.
