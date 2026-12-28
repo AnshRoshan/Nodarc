@@ -12,13 +12,15 @@ import {
   Text,
   Tooltip,
   VStack,
+  VisuallyHidden,
   useDisclosure,
 } from "@chakra-ui/react";
-import { useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   VscBell,
   VscBellDot,
   VscComment,
+  VscChromeClose,
   VscMailRead,
   VscTrash,
 } from "react-icons/vsc";
@@ -85,6 +87,10 @@ export default function NotificationCenter({
 }: Props) {
   const [history, setHistory] = useState(() => emptyNotificationLedger<NotificationEvent>());
   const { isOpen, onOpen, onClose } = useDisclosure();
+  const countId = useId();
+  const clearHintId = useId();
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const lastInboxFocus = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
     const myMember = members.find((m) => m.email === me.email);
@@ -113,13 +119,33 @@ export default function NotificationCenter({
     (sum, { key, summary }) => sum + (key === viewingKey ? 0 : summary.unread), 0,
   );
 
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      lastInboxFocus.current = null;
+      return;
+    }
+    // A read marker, scope update or revoked conversation may remove a
+    // focused event. Do not leave focus on the page body, and never steal it
+    // from an intentional move to another control.
+    const prior = lastInboxFocus.current;
+    if (prior && !prior.isConnected && document.activeElement === document.body) {
+      closeButton.current?.focus({ preventScroll: true });
+    }
+  }, [isOpen, visibleEvents]);
+
   function navigateTo(evt: NotificationEvent) {
+    // Keep focus on a mounted inbox control while closing. The selected event
+    // is removed in this commit, and Popover can restore its trigger only
+    // while focus still belongs to the inbox.
+    closeButton.current?.focus({ preventScroll: true });
     onClose();
     setHistory(prior => ({ ...prior, events: prior.events.filter(e => e.id !== evt.id) }));
     onNavigate(evt.target);
   }
 
   function clearAll() {
+    // The clear button disappears when its last saved event is removed.
+    closeButton.current?.focus({ preventScroll: true });
     setHistory(prior => ({ ...prior, events: [] }));
     // Already observed messages must not be re-added by the next poll.
   }
@@ -130,11 +156,16 @@ export default function NotificationCenter({
       onOpen={onOpen}
       onClose={onClose}
       placement="bottom-end"
+      initialFocusRef={closeButton}
     >
+      <VisuallyHidden id={countId}>
+        {!overview ? "Unread notifications unavailable" : `${totalUnread} unread ${totalUnread === 1 ? "message" : "messages"}`}
+      </VisuallyHidden>
       <Tooltip label="Notifications" openDelay={300}>
         <PopoverTrigger>
           <IconButton
             aria-label="Notifications"
+            aria-describedby={countId}
             icon={
               <Box position="relative" boxSize="20px" display="flex" alignItems="center" justifyContent="center">
                 <Icon
@@ -144,6 +175,7 @@ export default function NotificationCenter({
                 />
                 {totalUnread > 0 && (
                   <Box
+                    aria-hidden="true"
                     position="absolute"
                     top="-5px"
                     right="-7px"
@@ -174,7 +206,21 @@ export default function NotificationCenter({
           />
         </PopoverTrigger>
       </Tooltip>
-      <PopoverContent w="min(380px, calc(100vw - 16px))" maxH="70vh" overflow="hidden">
+      <PopoverContent
+        aria-label="Notifications"
+        w="min(380px, calc(100vw - 16px))"
+        maxH="70vh"
+        overflow="hidden"
+        onFocusCapture={(event) => {
+          if (event.target instanceof HTMLElement) lastInboxFocus.current = event.target;
+        }}
+        onBlurCapture={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && next !== document.body && !event.currentTarget.contains(next)) {
+            lastInboxFocus.current = null;
+          }
+        }}
+      >
         <Flex
           align="center"
           justify="space-between"
@@ -192,17 +238,35 @@ export default function NotificationCenter({
               </Badge>
             )}
           </Flex>
-          {visibleEvents.length > 0 && (
+          <Flex align="center" gap={1}>
+            {visibleEvents.length > 0 && (
+              <>
+                <VisuallyHidden id={clearHintId}>
+                  Clears saved notifications without marking messages read.
+                </VisuallyHidden>
+                <IconButton
+                  aria-label="Clear notifications"
+                  aria-describedby={clearHintId}
+                  icon={<Icon as={VscTrash} boxSize="13px" />}
+                  size="xs"
+                  variant="ghost"
+                  color="ink.subtle"
+                  _hover={{ color: "state.bad", bg: "surface.hover" }}
+                  onClick={clearAll}
+                />
+              </>
+            )}
             <IconButton
-              aria-label="Clear notifications"
-              icon={<Icon as={VscTrash} boxSize="13px" />}
+              ref={closeButton}
+              aria-label="Close notifications"
+              icon={<Icon as={VscChromeClose} boxSize="14px" />}
               size="xs"
               variant="ghost"
               color="ink.subtle"
-              _hover={{ color: "state.bad", bg: "surface.hover" }}
-              onClick={clearAll}
+              _hover={{ color: "ink.base", bg: "surface.hover" }}
+              onClick={onClose}
             />
-          )}
+          </Flex>
         </Flex>
         <PopoverBody p={0} overflowY="auto" maxH="calc(70vh - 50px)">
           {visibleEvents.length === 0 ? (
