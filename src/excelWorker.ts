@@ -1,6 +1,7 @@
 // Spreadsheet parsing stays off the main thread and is deliberately bounded:
 // compressed workbooks can expand far beyond their upload size.
 import * as XLSX from "xlsx";
+import { sourceWorkbookFormat } from "./spreadsheetFormat.ts";
 
 type SheetRow = (string | number | boolean | null)[];
 
@@ -269,6 +270,9 @@ function saveWorkbook(req: SaveRequest) {
     }
     throw new Error("Row and column changes cannot be saved in a workbook with formulas because references may become stale. No changes were sent.");
   }
+  if (sourceWorkbookFormat(req.buf, container, workbook.bookType) !== req.bookType) {
+    throw new Error("Cannot preserve this file's source format. No changes were sent. Download the original to edit it in a spreadsheet app.");
+  }
   for (const [sheetName, ops] of Object.entries(req.ops ?? {})) {
     for (const op of ops) {
       const worksheet = workbook.Sheets[sheetName];
@@ -333,8 +337,10 @@ self.addEventListener("message", (event: MessageEvent) => {
       bookVBA: true,
       sheetRows: PARSED_ROW_LIMIT,
     });
+    const container = workbookContainer(buf);
     ctx.postMessage({
-      id: req.id, ok: true, hasMacros: hasWorkbookMacros(workbook), container: workbookContainer(buf),
+      id: req.id, ok: true, hasMacros: hasWorkbookMacros(workbook), container,
+      sourceFormat: sourceWorkbookFormat(buf, container, workbook.bookType),
       ...previewWorkbook(workbook, PARSED_ROW_LIMIT),
     });
   } catch (error) {

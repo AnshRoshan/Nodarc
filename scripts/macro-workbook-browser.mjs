@@ -34,7 +34,7 @@ function workbook(withMarker) {
   if (withMarker) wb.vbaraw = new Uint8Array([1, 2, 3, 4]); // inert bytes only
   return XLSX.write(wb, { type: "buffer", bookType: withMarker ? "xlsm" : "xlsx" });
 }
-let data = workbook(true), writes = 0, allowWrite = false;
+let data = workbook(true), writes = 0, allowWrite = false, conflict = false;
 const server = createServer(async (req, res) => {
   const path = req.url.split("?")[0];
   const send = (type, bytes) => { res.writeHead(200, { "Content-Type": type }); res.end(bytes); };
@@ -46,6 +46,7 @@ const server = createServer(async (req, res) => {
     assert.equal(req.headers["x-cortex-revision"],"0");
     const chunks=[];
     for await (const chunk of req) chunks.push(chunk);
+    if (conflict) { res.writeHead(409).end(); return; }
     data=Buffer.concat(chunks);
     return send("application/json",JSON.stringify({ok:true,revision:1}));
   }
@@ -146,8 +147,61 @@ try {
   await page.getByText(/Row and column changes cannot be saved in a workbook with formulas/).waitFor();
   assert.equal(writes,1);
   assert.equal(await save.isEnabled(),true);
+  // MIME-only XLS, XLSX and CSV must never silently change their file
+  // format after an edit. Check actual bytes written and reopened values.
+  for (const [type, name, mime] of [
+    ["xls","Q3-ledger.bin","application/vnd.ms-excel"],
+    ["xlsx","Quarter","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    ["csv","Records.raw","text/csv; charset=utf-8"],
+  ]) {
+    const source = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(source,XLSX.utils.aoa_to_sheet([["Code"],["Original"]]),"Ledger");
+    data = XLSX.write(source,{bookType:type,type:"buffer"});
+    const before=writes;
+    await visit(name,mime);
+    await cell.click();
+    await formula.fill("Updated");
+    allowWrite=true;
+    await save.click();
+    await page.getByText("Spreadsheet saved",{exact:true}).waitFor();
+    allowWrite=false;
+    assert.equal(writes,before+1);
+    const reopened=XLSX.read(data);
+    assert.equal(reopened.Sheets[reopened.SheetNames[0]].A2.v,"Updated");
+    if (type==="xlsx") assert.equal(data.subarray(0,4).toString("hex"),"504b0304");
+    if (type==="csv") assert.equal(new TextDecoder().decode(data).trim(),"Code\nUpdated");
+    if (type==="xls") {
+      assert.equal(data.subarray(0,8).toString("hex"),"d0cf11e0a1b11ae1");
+      const lastShared=Buffer.from(data);
+      await visit(name,mime);
+      await page.getByRole("cell",{name:"Updated",exact:true}).click();
+      await formula.fill("Recovery value");
+      conflict=true; allowWrite=true;
+      await save.click();
+      const recovery=page.getByRole("button",{name:"Download unsaved local copy"});
+      await recovery.waitFor();
+      allowWrite=false; conflict=false;
+      const pending=page.waitForEvent("download");
+      await recovery.click();
+      const download=await pending;
+      assert.equal(download.suggestedFilename(),"Q3-ledger-unsaved-copy.xls");
+      const bytes=await readFile(await download.path());
+      assert.equal(bytes.subarray(0,8).toString("hex"),"d0cf11e0a1b11ae1");
+      assert.equal(XLSX.read(bytes).Sheets.Ledger.A2.v,"Recovery value");
+      assert.equal(writes,before+2);
+      assert.deepEqual(data,lastShared);
+
+      await visit("Mislabeled.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      await page.getByText(/Read-only preview: the file's original format cannot be safely saved/).waitFor();
+      assert.equal(await save.count(),0);
+      const originalDownload=page.waitForEvent("download");
+      await page.getByRole("button",{name:"Download shared spreadsheet file"}).click();
+      assert.deepEqual(await readFile(await (await originalDownload).path()),lastShared);
+      assert.equal(writes,before+2);
+    }
+  }
   assert.deepEqual(errors, []);
-  console.log("PASS: macro extension, MIME and content previews cannot edit; original downloads match; native XLS formula source remains intact; ordinary XLSX edits preserve formulas and structural refusals do not write.");
+  console.log("PASS: macro extension, MIME and content previews cannot edit; original downloads match; native XLS formula source remains intact; ordinary XLSX edits preserve formulas, and MIME-only XLS/XLSX/CSV saves and recovery copies retain their format.");
 } finally {
   await browser?.close(); server.closeAllConnections(); server.close();
 }

@@ -52,6 +52,7 @@ import { FileRow, rawUrl } from "./api";
 import { SheetOp } from "./excelWorker";
 import { clipboardField, parseGridPaste } from "./spreadsheetClipboard";
 import { workbookEditValue } from "./spreadsheetEditValue";
+import { intendedWorkbookFormat, type WorkbookFormat, type WorkbookSource } from "./spreadsheetFormat";
 import { columnName, previewCsvRange, serializePreviewCsv } from "./spreadsheetPreviewCsv";
 
 type SheetRow = (string | number | boolean | null)[];
@@ -82,13 +83,7 @@ function declaredMacroWorkbook(mime: string, name: string) {
 }
 
 export function isSpreadsheet(mime: string, name: string) {
-  return (
-    [
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "application/vnd.ms-excel",
-      "text/csv",
-    ].includes(mime) || declaredMacroWorkbook(mime, name) || ["xlsx", "xls", "csv"].includes(extension(name))
-  );
+  return intendedWorkbookFormat(name, mime) !== null || declaredMacroWorkbook(mime, name);
 }
 
 type Sel = { ar: number; ac: number; fr: number; fc: number };
@@ -938,7 +933,7 @@ function SheetGrid({
 function SpreadsheetView({ file }: { file: FileRow }) {
   const toast = useToast();
   const name = file.path.split("/").pop() ?? file.path;
-  const ext = extension(name);
+  const outputFormat = intendedWorkbookFormat(name, file.mime ?? "");
   // Binary workbooks save through the blob route; CSVs are text-kind
   // documents and save through the text route.
   const binary = file.kind === "binary";
@@ -949,10 +944,12 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const [hasFormulas, setHasFormulas] = useState(false);
   // CSV stores literal fields; the parser may expose formula-like text as f.
   const [container, setContainer] = useState<"legacy" | "zip" | "other">("other");
-  const formulaWorkbook = (ext !== "csv" || container !== "other") && hasFormulas;
-  const legacyFormulaPreview = (ext === "xls" || container === "legacy") && hasFormulas;
-  const formulaCsvPreview = container === "zip" && ext === "csv" && hasFormulas;
-  const readOnly = macroPreview || legacyFormulaPreview || formulaCsvPreview;
+  const [sourceFormat, setSourceFormat] = useState<WorkbookSource | null>(null);
+  const incompatibleFormat = sourceFormat !== null && sourceFormat !== outputFormat;
+  const formulaWorkbook = (outputFormat !== "csv" || container !== "other") && hasFormulas;
+  const legacyFormulaPreview = (outputFormat === "xls" || container === "legacy") && hasFormulas;
+  const formulaCsvPreview = container === "zip" && outputFormat === "csv" && hasFormulas;
+  const readOnly = macroPreview || legacyFormulaPreview || formulaCsvPreview || incompatibleFormat;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [active, setActive] = useState(0);
@@ -967,7 +964,7 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const renderedEpoch = loadEpoch.current;
   const canMutate = () =>
     !readOnly && !editLocked.current && loadEpoch.current === renderedEpoch;
-  const [recovery, setRecovery] = useState<ArrayBuffer | null>(null);
+  const [recovery, setRecovery] = useState<{bytes: ArrayBuffer; format: WorkbookFormat} | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [search, setSearch] = useState("");
   const [firstRowHeader, setFirstRowHeader] = useState(true);
@@ -985,13 +982,14 @@ function SpreadsheetView({ file }: { file: FileRow }) {
     });
     worker.onmessage = (event: MessageEvent) => {
       const result = event.data as
-        | { ok: true; sheets: SheetData[]; omittedSheets: number; hasMacros: boolean; hasFormulas: boolean; container: "legacy" | "zip" | "other" }
+        | { ok: true; sheets: SheetData[]; omittedSheets: number; hasMacros: boolean; hasFormulas: boolean; container: "legacy" | "zip" | "other"; sourceFormat: WorkbookSource }
         | { ok: false; error: string };
       if (cancelled) return;
       if (result.ok) {
         setHasMacros(result.hasMacros);
         setHasFormulas(result.hasFormulas);
         setContainer(result.container);
+        setSourceFormat(result.sourceFormat);
         setSheets(result.sheets);
         setOmittedSheets(result.omittedSheets);
         setActive(0);
@@ -1161,12 +1159,12 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   };
 
   const save = async () => {
-    if (!sheet || !canMutate()) return;
+    if (!sheet || !canMutate() || !outputFormat || sourceFormat !== outputFormat) return;
     const buf = original.current;
     if (!buf) return;
     editLocked.current = true;
     setSaving(true);
-    let attempted: ArrayBuffer | null = null;
+    let attempted: {bytes: ArrayBuffer; format: WorkbookFormat} | null = null;
     let conflicted = false;
     try {
       const editPayload: Record<
@@ -1208,14 +1206,14 @@ function SpreadsheetView({ file }: { file: FileRow }) {
             buf: transferable,
             edits: editPayload,
             ops,
-            bookType: ext === "xls" ? "xls" : ext === "csv" ? "csv" : "xlsx",
+            bookType: outputFormat,
           },
           [transferable],
         );
       }).finally(() => worker.terminate());
       const out = saved.buf;
       if (binary) {
-        attempted = out;
+        attempted = {bytes: out, format: outputFormat};
         revision.current = await api.saveFileBlob(
           file.id,
           new Uint8Array(out),
@@ -1259,8 +1257,8 @@ function SpreadsheetView({ file }: { file: FileRow }) {
   const downloadRecovery = () => {
     if (!recovery) return;
     // Name the recovery copy by the actual encoding used by the worker.
-    const suffix = ext === "xls" ? "xls" : ext === "csv" ? "csv" : "xlsx";
-    const blob = new Blob([recovery], { type: "application/octet-stream" });
+    const suffix = recovery.format;
+    const blob = new Blob([recovery.bytes], { type: "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1396,7 +1394,13 @@ function SpreadsheetView({ file }: { file: FileRow }) {
         </Tooltip>
       </Flex>
 
-      {!macroPreview && formulaWorkbook && (
+      {!macroPreview && !legacyFormulaPreview && !formulaCsvPreview && incompatibleFormat && (
+        <Alert status="info" py={1} fontSize="xs" flexShrink={0}>
+          <AlertIcon boxSize="14px" />
+          Read-only preview: the file's original format cannot be safely saved under this name or MIME type. Download the original to edit it in a spreadsheet app.
+        </Alert>
+      )}
+      {!macroPreview && formulaWorkbook && (!incompatibleFormat || legacyFormulaPreview || formulaCsvPreview) && (
         <Alert status="info" py={1} fontSize="xs" flexShrink={0}>
           <AlertIcon boxSize="14px" />
           {legacyFormulaPreview
