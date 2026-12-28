@@ -1,3 +1,5 @@
+import { acknowledgedBlobRevision } from "./blobSaveReceipt.ts";
+
 // Only explicit denial/absence ends a board visit. A network error, server
 // failure or revision conflict is not proof that the board is unavailable.
 export class BoardUnavailableError extends Error {
@@ -45,6 +47,5 @@ export async function saveBoard(
   });
   requireBoardAccess(res);
   if (!res.ok) throw new Error("Could not save board");
-  const result = await res.json() as { ok: true; revision: number };
-  return Number.isFinite(result.revision) ? result.revision : revision;
+  return acknowledgedBlobRevision(res, revision);
 }
