@@ -14,6 +14,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const examples = [
   'flowchart TD\n A["<b>Nodarc</b> &amp; team <span onmouseover=\'return false\'>Ready</span>"] --> B["Review"]',
   'sequenceDiagram\n participant Alice\n participant Bob\n Alice->>Bob: Review together',
+  'block-beta\n columns 2\n a["Alpha"] b["Beta"]',
   'flowchart TD\n A[unterminated',
 ];
 const markdowns = examples.map(code => "\x60\x60\x60mermaid\n" + code + "\n\x60\x60\x60");
@@ -37,6 +38,7 @@ const bundled = await build({
 });
 assert.ok(Object.keys(bundled.metafile.inputs).some(p => p.includes("node_modules/mermaid/dist/mermaid.core.mjs")));
 assert.ok(Object.keys(bundled.metafile.inputs).some(p => p.includes("node_modules/dompurify/dist/")));
+assert.ok(Object.keys(bundled.metafile.inputs).some(p => p.includes("node_modules/es-toolkit/")));
 const js = bundled.outputFiles.find(f => f.path.endsWith(".js")).text;
 const css = bundled.outputFiles.find(f => f.path.endsWith(".css"))?.text ?? "";
 const policy = readFileSync(resolve(root, "rustpad-server/src/lib.rs"), "utf8").match(/const CSP: &str = "([\s\S]*?)";/);
@@ -71,11 +73,11 @@ try {
     });
     await page.routeWebSocket("**/*", ws => ws.close());
     await page.goto(origin + "/?" + i, {waitUntil: "domcontentloaded", timeout: 60000});
-    if (i < 2) {
+    if (i < 3) {
       const figure = page.getByRole("figure", {name: "Mermaid diagram"});
       await figure.locator("svg").waitFor();
       const content = await figure.innerText();
-      for (const needle of i === 0 ? ["Nodarc", "Ready", "Review"] : ["Alice", "Bob", "Review together"]) {
+      for (const needle of i === 0 ? ["Nodarc", "Ready", "Review"] : i === 1 ? ["Alice", "Bob", "Review together"] : ["Alpha", "Beta"]) {
         assert.ok(content.includes(needle), content);
       }
       const unsafe = await figure.evaluate(el => [...el.querySelectorAll("*")].flatMap(node =>
@@ -93,5 +95,5 @@ try {
     console.log("PASS fixture", i);
     await page.close();
   }
-  console.log("PASS mounted MarkdownPreview with real Mermaid/DOMPurify: flowchart, sequence, invalid diagram, strict event-attribute sanitation and CSP.");
+  console.log("PASS mounted MarkdownPreview with real Mermaid/DOMPurify/es-toolkit: flowchart, sequence, block, invalid diagram, strict event-attribute sanitation and CSP.");
 } finally { await browser.close(); }
