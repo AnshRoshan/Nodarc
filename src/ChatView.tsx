@@ -61,6 +61,7 @@ import {
 import ReactMarkdown, { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { CHAT_AUDIO_RE as AUDIO_RE, formatChatAttachment, isChatAttachmentLocator, singleChatAttachment } from "./chatAttachmentMarkdown";
 import { createChatAttachmentBatch } from "./chatAttachmentBatch";
 import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
@@ -450,11 +451,9 @@ const mdSx = {
 
 // Voice-note links (uploaded as .webm/.ogg/.mp3) render as an inline player
 // instead of a plain link; everything else stays a normal link.
-const AUDIO_RE = /\.(webm|ogg|oga|mp3|m4a|wav|aac|flac|opus)$/i;
-
-// Pull the target URL out of a markdown image/link for previews.
+// Pull the canonical target from a staged Markdown attachment preview.
 function urlOf(md: string) {
-  return /!\[[^\]]*\]\(([^)]*)\)/.exec(md)?.[1] ?? "";
+  return singleChatAttachment(md)?.url ?? "";
 }
 
 const markdownComponents: Components = {
@@ -485,7 +484,7 @@ const markdownComponents: Components = {
     }
     // Chat attachments embedded mid-message download as files; a plain link
     // would just render the bytes in a new tab.
-    if (href?.startsWith("/api/chat-image")) {
+    if (isChatAttachmentLocator(href)) {
       return (
         <Box
           as="button"
@@ -513,32 +512,6 @@ const markdownComponents: Components = {
     <MediaImage src={src ?? ""} name={alt ?? "Image"} compact />
   ),
 };
-// When a message body is *exactly* one attachment (nothing else), it renders as
-// a sleek one-piece card instead of a markdown card nested inside the bubble.
-type SingleAttach = {
-  kind: "image" | "voice" | "file";
-  url: string;
-  name: string;
-};
-
-function singleAttachment(body: string): SingleAttach | null {
-  const t = body.trim();
-  const img = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(t);
-  if (img) return { kind: "image", url: img[2], name: img[1] || "Image" };
-  const link = /^\[([^\]]*)\]\(([^)]+)\)$/.exec(t);
-  if (link) {
-    const url = link[2];
-    if (AUDIO_RE.test(url)) {
-      return { kind: "voice", url, name: link[1] || "Voice note" };
-    }
-    if (/\.(png|jpe?g|gif|webp|svg|bmp|avif)(\?|$)/i.test(url)) {
-      return { kind: "image", url, name: link[1] || "Image" };
-    }
-    return { kind: "file", url, name: link[1] || "File" };
-  }
-  return null;
-}
-
 // Decorative waveform bars for the voice-note player; they pulse while playing.
 function WaveBars({ playing, mine }: { playing: boolean; mine: boolean }) {
   const bars = [8, 14, 10, 18, 12, 16, 9, 15, 11, 17, 13, 7];
@@ -1527,8 +1500,8 @@ function ChatSession({
       ready: (file, { url }) => {
         const image = file.type.startsWith("image/");
         const label = pasted ? "image" : file.name;
-        setPends(prev => [...prev, { kind: image ? "image" : "file", name: file.name,
-          markdown: (image ? "!" : "") + `[${label}](${url})` }]);
+        const markdown = formatChatAttachment(label, url, image);
+        setPends(prev => [...prev, { kind: image ? "image" : "file", name: file.name, markdown }]);
       },
       failed: (file, error) => {
         if (chatAccessLost(error)) { active.current = false; readFence.current.invalidate(); onDenied(); return; }
@@ -1595,7 +1568,8 @@ function ChatSession({
         try {
           const { url } = await api.uploadChatImage(new File([blob], name, { type: blob.type }), orgId, convo, upload.signal);
           if (!current() || upload.signal.aborted) return;
-          setPends(p => [...p, { kind: "voice", name: "Voice note", markdown: `[Voice note](${url}?name=${name})` }]);
+          const markdown = formatChatAttachment("Voice note", `${url}?name=${name}`);
+          setPends(p => [...p, { kind: "voice", name: "Voice note", markdown }]);
           requestAnimationFrame(() => inputRef.current?.focus());
         } catch {
           if (current() && !upload.signal.aborted)
@@ -2036,7 +2010,7 @@ function ChatSession({
                 // Single-attachment messages render as sleek one-piece cards
                 // (image fills the bubble edge-to-edge; voice/file get a compact
                 // row) instead of a markdown card nested inside the bubble.
-                const att = m.poll ? null : singleAttachment(m.body);
+                const att = m.poll ? null : singleChatAttachment(m.body);
                 // Rendered rows come from the server. Presence tells us
                 // nothing about whether somebody has opened this message.
                 const sent = mine && (

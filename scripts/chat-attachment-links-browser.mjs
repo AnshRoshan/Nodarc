@@ -1,0 +1,126 @@
+// Optional mounted regression: NODE_PATH=<app and test modules> node scripts/chat-attachment-links-browser.mjs
+// Requires esbuild, Playwright and local Chromium; synthetic endpoints only.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+const require=createRequire(import.meta.url);
+const {build}=require("esbuild");
+const {chromium}=(()=>{try{return require("playwright")}catch{return require("playwright-core")}})();
+const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
+const bundle=await build({
+  absWorkingDir:root,bundle:true,write:false,jsx:"automatic",target:"es2022",
+  nodePaths:[dirname(dirname(require.resolve("react/package.json")))],
+  define:{"process.env.NODE_ENV":'"production"'},
+  stdin:{resolveDir:root,loader:"jsx",contents:`
+    import React from "react";
+    import {createRoot} from "react-dom/client";
+    import {ChakraProvider} from "@chakra-ui/react";
+    import theme from "./src/theme";
+    import ChatView,{DEFAULT_PREFS} from "./src/ChatView";
+    const me={id:1,name:"Sender",email:"sender@example.invalid",role:"user"};
+    const peer={id:2,name:"Recipient",email:"recipient@example.invalid",role:"user"};
+    createRoot(document.getElementById("root")).render(<ChakraProvider theme={theme}><ChatView
+      me={me} members={[me,peer]} orgId={5} viewerScope={me.email} groupId={7} target={{kind:"group"}}
+      groupName="Team" prefs={DEFAULT_PREFS} onSeen={()=>{}} onPrefsChange={()=>{}}/></ChakraProvider>);
+  `},
+  plugins:[{name:"synthetic-attachment-transport",setup(b){
+    b.onResolve({filter:/^\.\/crypto$/},()=>({path:"crypto",namespace:"fixture"}));
+    b.onLoad({filter:/.*/,namespace:"fixture"},()=>({resolveDir:resolve(root,"src"),contents:`
+      export * from "./crypto.ts";
+      const state=globalThis.fixture={posts:[],messages:[
+        "[External guide](https://docs.example.invalid/guide)",
+        "[Internal guide](/docs/guide)",
+        "[Ordinary similar path](/api/chat-image-other)",
+        "[Report](/api/chat-image/4)",
+      ].map((body,i)=>({id:i+1,author:"Recipient",email:"recipient@example.invalid",body,created_at:100+i,reactions:[]}))};
+      export async function encFetch(path,opts){
+        if(path.startsWith("/api/chat?")&&opts.method==="GET")return {messages:state.messages.map(m=>({...m}))};
+        if(path.startsWith("/api/chat?")&&opts.method==="POST"){
+          state.posts.push(opts.body.body);
+          state.messages.push({id:state.messages.length+1,author:"Sender",email:"sender@example.invalid",body:opts.body.body,created_at:110+state.posts.length,reactions:[]});
+          return {ok:true};
+        }
+        throw new Error("Unexpected encrypted request");
+      }
+    `}));
+  }}],
+});
+const browser=await chromium.launch({headless:true,...(process.env.CORTEX_TEST_CHROMIUM
+  ? {executablePath:process.env.CORTEX_TEST_CHROMIUM}:{})});
+try{
+  for(const width of [390,1280]){
+    const context=await browser.newContext({viewport:{width,height:800},serviceWorkers:"block",acceptDownloads:true});
+    try{
+      const page=await context.newPage(),url="https://chat.example.invalid/",unexpected=[],errors=[],uploads=[],reads=[];
+      page.on("pageerror",e=>errors.push(e.message));await page.routeWebSocket("**/*",s=>s.close());
+      await context.route("https://docs.example.invalid/guide",r=>r.fulfill({contentType:"text/html",body:"Synthetic external guide"}));
+      await context.route("https://chat.example.invalid/docs/guide",r=>r.fulfill({contentType:"text/html",body:"Synthetic internal guide"}));
+      const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL/oAAAAASUVORK5CYII=","base64");
+      await page.route("**/*",route=>{
+        const req=route.request(),path=new URL(req.url()).pathname;
+        if(req.isNavigationRequest()&&req.url()===url)return route.fulfill({contentType:"text/html",
+          body:'<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>'});
+        if(req.method()==="GET"&&req.url()==="https://chat.example.invalid/api/presence?org=5")return route.fulfill({json:{presence:[]}});
+        if(req.method()==="POST"&&path==="/api/chat/typing")return route.fulfill({json:{ok:true}});
+        if(req.method()==="POST"&&path==="/api/chat-image"){
+          const id=11+uploads.length;uploads.push(req.url());return route.fulfill({json:{id,url:"/api/chat-image/"+id}});
+        }
+        if(req.method()==="GET"&&["/api/chat-image/4","/api/chat-image/11","/api/chat-image/13","/api/chat-image/12"].includes(path)){
+          reads.push(path);
+          return route.fulfill(path==="/api/chat-image/13"?{body:png,contentType:"image/png"}:{body:"fixture",contentType:"application/octet-stream"});
+        }
+        if(path==="/docs/guide"||req.url()==="https://docs.example.invalid/guide")return route.fallback();
+        unexpected.push(req.url());return route.abort();
+      });
+      await page.goto(url);await page.addScriptTag({content:bundle.outputFiles[0].text});
+      const row=id=>page.locator(`[data-chat-row="${id}"]`);
+      const send=page.getByRole("button",{name:"Send message",exact:true}),composer=page.locator("textarea");
+      await row(4).waitFor();
+      for(const [id,name,href] of [[1,"External guide","https://docs.example.invalid/guide"],[2,"Internal guide","/docs/guide"],[3,"Ordinary similar path","/api/chat-image-other"]]){
+        const link=row(id).getByRole("link",{name,exact:true});
+        assert.equal(await link.getAttribute("href"),href);
+        assert.equal(await link.getAttribute("target"),"_blank");
+        assert.equal(await row(id).getByText("Tap to download").count(),0);
+      }
+      assert.equal(await row(4).getByText("Tap to download").count(),1);
+      assert.deepEqual(reads,[]);
+      const [popup]=await Promise.all([page.waitForEvent("popup"),row(1).getByRole("link",{name:"External guide"}).click()]);
+      await popup.getByText("Synthetic external guide").waitFor();await popup.close();
+      const [internal]=await Promise.all([page.waitForEvent("popup"),row(2).getByRole("link",{name:"Internal guide"}).click()]);
+      await internal.getByText("Synthetic internal guide").waitFor();await internal.close();
+      await page.bringToFront();
+
+      const fileName="résumé [Q1] (final) & draft.txt";
+      const input=page.locator('input[type="file"]');
+      await input.setInputFiles({name:fileName,mimeType:"text/plain",buffer:Buffer.from("fixture")});
+      await page.getByRole("button",{name:"Remove "+fileName}).waitFor();
+      await send.click();await row(5).waitFor();
+      assert.deepEqual(await page.evaluate(()=>globalThis.fixture.posts),
+        ["[résumé \\[Q1\\] (final) \\& draft.txt](/api/chat-image/11)"]);
+      await row(5).getByText(fileName,{exact:true}).waitFor();
+      await row(5).getByText("Tap to download",{exact:true}).waitFor();
+      const [download]=await Promise.all([page.waitForEvent("download"),row(5).getByText("Tap to download").click()]);
+      assert.equal(download.suggestedFilename(),fileName);await download.delete();
+
+      const mixed="notes [appendix] *β* &copy;.txt";
+      await composer.fill("Shared file");
+      await input.setInputFiles({name:mixed,mimeType:"text/plain",buffer:Buffer.from("fixture")});
+      await page.getByRole("button",{name:"Remove "+mixed}).waitFor();
+      await send.click();await row(6).waitFor();
+      await row(6).getByText(mixed,{exact:true}).waitFor();
+      assert.equal(await row(6).getByText("Tap to download").count(),0);
+      assert.ok((await row(6).textContent()).includes("Shared file"));
+
+      const imageName="photo [β] (1).png";
+      await input.setInputFiles({name:imageName,mimeType:"image/png",buffer:png});
+      await page.getByRole("button",{name:"Remove "+imageName}).waitFor();
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll("[style]")).some(el=>el.style.backgroundImage.includes("/api/chat-image/13")));
+      await send.click();await row(7).waitFor();
+      await row(7).getByRole("img",{name:imageName,exact:true}).waitFor();
+      assert.equal(uploads.length,3);
+      assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+    } finally {await context.close();}
+  }
+  console.log("PASS: ordinary links open native tabs; escaped attachment filenames retain file/image cards, displayed text and download name.");
+} finally{await browser.close();}
