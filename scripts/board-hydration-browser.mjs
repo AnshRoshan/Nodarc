@@ -101,6 +101,8 @@ try {
       assert.deepEqual(puts,[]); assert.deepEqual(errors,[]); await page.close(); continue;
     }
     await canvas.waitFor();
+    assert.equal(await canvas.evaluate(node=>getComputedStyle(node).touchAction),"none",
+      "the actual drawing canvas must have its stylesheet applied");
     await page.waitForFunction(()=>typeof window.receiveScene==="function");
     await page.waitForTimeout(1800); // beyond the actual autosave debounce
     assert.equal(puts.length,0,`opening ${theme} board with ${background??"implicit color"} must not PUT`);

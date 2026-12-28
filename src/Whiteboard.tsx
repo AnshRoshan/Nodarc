@@ -7,7 +7,6 @@ import {
   Text,
   useColorMode,
 } from "@chakra-ui/react";
-import "@excalidraw/excalidraw/index.css";
 import {
   type ComponentProps,
   Suspense,
@@ -25,13 +24,13 @@ import { readBoardSceneShape } from "./boardSceneShape";
 import BoardCollab, { type BoardCollaborator } from "./boardCollab";
 
 // Excalidraw ships as a large JS bundle, so load the component only when a
-// board tab opens. Its required stylesheet is imported separately above.
+// board tab opens. Its required stylesheet shares the same lazy boundary.
 function loadDrawingLibrary() {
   // Set the library's supported asset base before its lazy font registration.
   // Preserve a self-host operator's explicitly configured asset path.
   const host = window as Window & { EXCALIDRAW_ASSET_PATH?: string | string[] };
   host.EXCALIDRAW_ASSET_PATH ??= "/board-assets/";
-  return import("@excalidraw/excalidraw");
+  return import("./drawingLibrary");
 }
 const Excalidraw = lazy(() =>
   loadDrawingLibrary().then((module) => ({
