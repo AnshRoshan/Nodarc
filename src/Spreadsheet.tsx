@@ -51,6 +51,7 @@ import * as api from "./api";
 import { FileRow, rawUrl } from "./api";
 import { SheetOp } from "./excelWorker";
 import { clipboardField, parseGridPaste } from "./spreadsheetClipboard";
+import { matchingPreviewRows } from "./spreadsheetSearch";
 import { workbookEditValue } from "./spreadsheetEditValue";
 import { intendedWorkbookFormat, type WorkbookFormat, type WorkbookSource } from "./spreadsheetFormat";
 import { columnName, previewCsvRange, serializePreviewCsv } from "./spreadsheetPreviewCsv";
@@ -224,23 +225,11 @@ function SheetGrid({
     Math.max(sheet.data[0]?.length ?? 0, sheet.totalColumns, 1),
   );
 
-  // Map of preview-index -> display row, honoring the search filter.
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const out: { i: number; row: SheetRow }[] = [];
-    for (let i = 0; i < sheet.data.length; i++) {
-      const row = sheet.data[i];
-      if (
-        q &&
-        !row.some(
-          (cell) => cell != null && String(cell).toLowerCase().includes(q),
-        )
-      )
-        continue;
-      out.push({ i, row });
-    }
-    return out;
-  }, [sheet.data, search]);
+  // Keep absolute workbook coordinates when filtering and paging local edits.
+  const rows = useMemo(
+    () => matchingPreviewRows(sheet.data, sheet.startRow, sheet.startColumn, columns, edits, search),
+    [sheet.data, sheet.startRow, sheet.startColumn, columns, edits, search],
+  );
 
   const [page, setPage] = useState(0);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_ROWS));
@@ -641,7 +630,7 @@ function SheetGrid({
             </tr>
           </chakra.thead>
           <chakra.tbody>
-            {visible.map(({ i, row }) => {
+            {visible.map((i) => {
               const r = absRow(i);
               return (
                 <chakra.tr key={r}>

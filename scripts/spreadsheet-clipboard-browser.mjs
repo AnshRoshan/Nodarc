@@ -136,6 +136,18 @@ try {
   await page.evaluate(() => window.clipboardFixture = "00127");
   await page.keyboard.press("Control+v");
   await cell("00127").waitFor();
+  // A pasted, unsaved edit replaces the old value for search. Filtering
+  // must not mutate or save the shared workbook, or discard pending edits.
+  const search = page.getByRole("textbox", {name:"Search Team"});
+  await search.fill("00127");
+  await cell("00127").waitFor();
+  assert.equal(await page.getByRole("rowheader",{name:"2",exact:true}).count(),1);
+  await search.fill("guard one");
+  await page.getByText("No cells match “guard one”", {exact:true}).waitFor();
+  await search.fill("");
+  await cell("00127").waitFor();
+  assert.ok(await page.getByRole("button",{name:"Save",exact:true}).isEnabled());
+  assert.equal(writes,1);
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export preview CSV" }).click();
   const dl = await downloadPromise;
@@ -171,7 +183,7 @@ try {
   assert.equal(writes,3);
   assert.ok(await page.getByRole("button", {name:"Save",exact:true}).isEnabled());
   assert.deepEqual(errors, []);
-  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data, including padded IDs and merged headings; rejected merge edit made no write.");
+  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data, including filtered unsaved values, padded IDs and merged headings; rejected merge edit made no write.");
 } finally {
   await browser?.close(); server.closeAllConnections(); server.close();
 }
