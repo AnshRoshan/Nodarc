@@ -30,16 +30,18 @@ try {
     {id:2,name:"Alex",email:"amy@example.invalid",role:"user"},
     {id:3,name:"Alex",email:"alex@example.invalid",role:"user"},
     {id:4,name:"Casey",email:"casey@example.invalid",role:"user"},
-    {id:5,name:"Dana",email:"dana@example.invalid",role:"user"},
+    {id:5,name:"Dana",email:"dana@example.invalid",role:"admin"},
+    {id:6,name:"Eli",email:"eli@example.invalid",role:"user"},
+    {id:7,name:"Fran",email:"fran@example.invalid",role:"user"},
   ];
   const group={id:7,org_id:5,scope:"group",name:"Team",created_by:1},enrolled=[1];
-  let failId=null;
+  let failId=null, switchAfterId=null, actor=people[0];
   await page.route("**/*",async route=>{
     const request=route.request(),url=new URL(request.url());
     if(url.origin!==origin)throw Error("Unexpected external request");
     if(url.pathname==="/")return route.fulfill({contentType:"text/html",body:'<!doctype html><div id="root"></div>'});
     if(request.method()==="GET"){
-      if(url.pathname==="/api/me")return route.fulfill({json:people[0]});
+      if(url.pathname==="/api/me")return route.fulfill({json:actor});
       if(url.pathname==="/api/org")return route.fulfill({json:{org:{id:5},groups:[group],members:people,workspaces:[],isOwner:false}});
       if(url.pathname==="/api/groups/7")return route.fulfill({json:{group,member_ids:enrolled,workspaces:[]}});
       if(url.pathname==="/api/groups/7/audience")return route.fulfill({status:503});
@@ -47,7 +49,9 @@ try {
     if(url.pathname==="/api/groups/7/members"&&request.method()==="POST"){
       const {user_id}=request.postDataJSON();changes.push(user_id);
       if(user_id===failId)return route.fulfill({status:503});
-      enrolled.push(user_id);return route.fulfill({json:{ok:true}});
+      enrolled.push(user_id);
+      if(user_id===switchAfterId) actor=people[4]; // another eligible organization manager
+      return route.fulfill({json:{ok:true}});
     }
     throw Error("Unexpected fixture request: "+request.method()+" "+url.pathname);
   });
@@ -73,7 +77,7 @@ try {
   await page.getByRole("button",{name:"Clear selection",exact:true}).click();
   assert.equal(await amy().isChecked(),false);assert.equal(await review.isDisabled(),true);
   await page.getByRole("button",{name:"Stop selecting",exact:true}).click();
-  await page.getByRole("button",{name:"Add everyone (4 left)",exact:true}).waitFor();
+  await page.getByRole("button",{name:"Add everyone (6 left)",exact:true}).waitFor();
   await page.getByRole("button",{name:"Refresh invitations",exact:true}).waitFor();
 
   await start.click();await choose(amy());await choose(alex());await review.click();
@@ -90,7 +94,17 @@ try {
   failId=null;await start.click();await choose(casey());await choose(dana());await review.click();
   assert.deepEqual(await list.getByRole("listitem").allTextContents(),["Casey (casey@example.invalid)","Dana (dana@example.invalid)"]);
   await commit.click();await page.getByText("Members added.",{exact:true}).waitFor();
-  await page.getByRole("button",{name:"Add everyone (1 left)",exact:true}).waitFor();
+  await page.getByRole("button",{name:"Add everyone (3 left)",exact:true}).waitFor();
   assert.deepEqual(changes,[2,3,4,5]);assert.deepEqual(enrolled,[1,2,4,5]);assert.deepEqual(errors,[]);
-  console.log("PASS: mounted mobile selective enrollment, cross-search selection, precise review/cancel, stale refusal, partial stop and exact successful subset.");
+  // After one successful addition another manager's session becomes live.
+  // The original reviewed batch stops, and its partial notice survives a
+  // failed current-scope roster refresh. It must not add Eli or Fran.
+  await start.click();await choose(renamed());await choose(checkbox("Eli (eli@example.invalid)"));await choose(checkbox("Fran (fran@example.invalid)"));
+  await review.click();switchAfterId=3;await commit.click();
+  await page.getByText("Some additions may have completed. Refresh membership before trying again. Group access is unavailable.",{exact:true}).waitFor();
+  assert.deepEqual(changes,[2,3,4,5,3]);assert.deepEqual(enrolled,[1,2,4,5,3]);
+  await page.getByRole("button",{name:"Try again",exact:true}).click();
+  await page.getByText("Group access is unavailable.",{exact:true}).waitFor();
+  assert.deepEqual(changes,[2,3,4,5,3]);assert.deepEqual(errors,[]);
+  console.log("PASS: mounted mobile selective enrollment, cross-search selection, precise review/cancel, stale refusal, partial stop, exact successful subset and session-switch stop.");
 } finally {await browser.close()}

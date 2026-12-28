@@ -69,7 +69,7 @@ export default function GroupMembershipDialog({
     return () => { stop(); live.current = null; };
   }, [scope.groupId, scope.orgId, scope.actorEmail, scope.actorRole, groupScope]);
 
-  async function refresh(controller: AbortController, changed = false) {
+  async function refresh(controller: AbortController, changed = false, priorNotice?: string) {
     const current = () => live.current === controller && !controller.signal.aborted;
     if (!current()) return;
     setSnapshot(null); endSelection();
@@ -85,8 +85,9 @@ export default function GroupMembershipDialog({
         onLeft(scope);
         return;
       }
-      setNotice(error instanceof MembershipUnavailable
-        ? "Group access is unavailable." : "Could not load group membership. Try again.");
+      const problem = error instanceof MembershipUnavailable
+        ? "Group access is unavailable." : "Could not load group membership. Try again.";
+      setNotice(priorNotice ? `${priorNotice} ${problem}` : problem);
     } finally {
       if (current()) setLoading(false);
     }
@@ -119,9 +120,12 @@ export default function GroupMembershipDialog({
     } catch (error) {
       if (!current()) return;
       setAction(null);
-      setNotice(error instanceof Error ? error.message : "Membership could not be confirmed.");
+      const message = error instanceof Error ? error.message : "Membership could not be confirmed.";
+      setNotice(message);
       // Re-resolve access and authoritative membership. Do not retry the write.
-      await refresh(controller, true);
+      // A lost actor may also prevent the refresh; retain the selected batch's
+      // partial-operation notice instead of replacing it with only the read error.
+      await refresh(controller, true, action.kind === "add_selected" ? message : undefined);
     } finally {
       if (current()) {
         locked.current = false;

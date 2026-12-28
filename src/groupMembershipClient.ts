@@ -154,15 +154,17 @@ export async function changeMembership(
   if (fresh.actorId !== snapshot.actorId || !eligible(fresh, action) || !reviewedTargetMatches(snapshot, fresh, action)) {
     throw new Error("Membership changed. Refresh and confirm again.");
   }
-  if (action.kind === "add_selected") {
+  async function verifySelectedActor() {
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-    // Confirm the live actor after the fresh roster/group read. The old
-    // actor's roster entry alone does not identify the current session.
+    // A different signed-in manager may still be authorized by the server.
+    // Never continue this reviewed batch on that other account's session.
     const actor = await membershipJson<Me>("/api/me", { signal }, send);
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     if (actor.email !== scope.actorEmail || actor.role !== scope.actorRole) {
       throw new MembershipUnavailable("The signed-in account changed.");
     }
   }
+  if (action.kind === "add_selected") await verifySelectedActor();
   // A switched/closed visit must never initiate a mutation, even if a fake or
   // non-cooperative fetch adapter resolves after abort.
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -178,8 +180,11 @@ export async function changeMembership(
     result = await membershipJson(`${group}/leave`, { method: "POST", signal, headers: marker }, send);
   } else if (isBulkEnrollment(action)) {
     try {
+      let first = true;
       for (const user_id of action.memberIds) {
+        if (action.kind === "add_selected" && !first) await verifySelectedActor();
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        first = false;
         const added = await membershipJson<{ ok: boolean }>(`${group}/members`, {
           method: "POST", signal, headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ user_id }),
