@@ -1,0 +1,156 @@
+#!/bin/sh
+# Run on the Docker host, not inside the running Nodarc app.
+# Offline full-volume snapshot for the default /data layout. Never stops a
+# running team, pulls an image, copies a live DB, or overwrites a restore target.
+set -eu
+
+image=nodarc:local
+usage() {
+  printf '%s\n' 'Usage: sh scripts/volume-snapshot.sh backup EXISTING_VOLUME EXISTING_BACKUP_DIRECTORY' \
+    '       sh scripts/volume-snapshot.sh backup-container STOPPED_CONTAINER EXISTING_BACKUP_DIRECTORY' \
+    '       sh scripts/volume-snapshot.sh restore-new TRUSTED_ARCHIVE [LOCAL_IMAGE_ID]' >&2
+  exit 2
+}
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+# The normal installation stores its 32-byte master key alongside the DB.
+# A deployment using CORTEX_DATA_KEY has intentionally different provenance:
+# acknowledge that explicitly without passing the secret to this helper.
+key_source=${CORTEX_SNAPSHOT_KEY_SOURCE:-sidecar}
+case "$key_source" in
+  sidecar|external) ;;
+  *) fail 'CORTEX_SNAPSHOT_KEY_SOURCE must be sidecar or external.';;
+esac
+
+# Run the same check in the read-only source and the fresh restored container.
+# Only the explicit, non-secret key-source choice is passed as an argument.
+layout_check=$(cat <<'CHECK_LAYOUT'
+data=/data
+check_layout() {
+  if [ ! -f "$data/authpad.db" ] || [ -L "$data/authpad.db" ] || [ ! -s "$data/authpad.db" ]; then
+    printf '%s\n' 'Expected a nonempty regular authpad.db in the default data layout.' >&2
+    exit 1
+  fi
+  if [ "$1" = external ]; then
+    printf '%s\n' 'External data key declared: preserve and supply the same CORTEX_DATA_KEY separately; this check cannot verify it.' >&2
+    return
+  fi
+  key="$data/authpad.db.key"
+  # The app writes 64 hex digits and also reads canonical padded base64.
+  # Allow surrounding ASCII whitespace, reject oversized key files, and never
+  # print or include the key bytes in command arguments.
+  if [ ! -f "$key" ] || [ -L "$key" ] || [ ! -s "$key" ] ||
+     ! [ "$(wc -c < "$key")" -le 4096 ] ||
+     ! LC_ALL=C awk '
+        { value = value $0 "\n" }
+        END {
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+          if (length(value) == 64 && value ~ /^[[:xdigit:]]+$/) exit 0
+          if (length(value) == 44 && value ~ /^[A-Za-z0-9+\/]+=$/ &&
+              substr(value, 43, 1) ~ /[AEIMQUYcgkosw048]/) exit 0
+          exit 1
+        }' "$key"; then
+    printf '%s\n' 'Default sidecar key is missing or invalid. Preserve the original key; declare an externally managed key only if the deployment actually used one.' >&2
+    exit 1
+  fi
+}
+CHECK_LAYOUT
+)
+
+valid_volume() {
+  # Refuse commas, slashes, flags, and other mount-option injection.
+  case "$1" in
+    [a-zA-Z0-9]*) case "$1" in *[!a-zA-Z0-9_.-]*) return 1;; esac;;
+    *) return 1;;
+  esac
+}
+
+valid_image_id() {
+  case "$1" in sha256:*) ;; *) return 1;; esac
+  hex=${1#sha256:}
+  case "$hex" in *[!0-9a-f]*) return 1;; esac
+  [ "${#hex}" -eq 64 ]
+}
+
+case "${1:-}" in
+  backup|backup-container)
+    [ "$#" -eq 3 ] || usage
+    if [ "$1" = backup-container ]; then
+      valid_volume "$2" || fail 'Specify the exact existing container name or ID.'
+      # Retrieve only three fields from one inspect response. Never dump the
+      # environment, bind paths, labels or owner credentials.
+      info=$(docker container inspect --format '{{.State.Status}} {{.Image}} {{if eq (len .Mounts) 1}}{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/data")}}{{.Name}}{{end}}{{end}}{{end}}' "$2")
+      case "$info" in
+        "exited "*) info=${info#exited };;
+        *) fail 'Stop the Nodarc app container before using backup-container.';;
+      esac
+      image=${info%% *}
+      valid_image_id "$image" || fail 'Docker did not report an exact local image ID.'
+      volume=${info#* }
+      valid_volume "$volume" || fail 'Expected exactly one named volume at /data. Back up custom layouts separately.'
+    else
+      volume=$2
+    fi
+    destination=$3
+    valid_volume "$volume" || fail 'Specify the exact existing Docker data volume name.'
+    [ -d "$destination" ] || fail 'Create a protected backup directory first.'
+    # Canonical absolute directory avoids interpreting a caller path as an option.
+    destination=$(cd -- "$destination" && pwd -P)
+    docker volume inspect "$volume" >/dev/null
+    docker image inspect "$image" >/dev/null
+    running=$(docker ps --filter "volume=$volume" --format '{{.ID}}')
+    [ -z "$running" ] || fail 'Stop all containers using the data volume before taking a snapshot.'
+    # The operator must also ensure no other process/writer can modify the
+    # volume until the command finishes. Never claim a live copy is consistent.
+    umask 077
+    work=$(mktemp -d "$destination/cortex-volume.XXXXXXXX")
+    partial="$work/data.tar.gz.part"
+    docker run --rm --pull=never --network none --user 0:0 \
+      --mount "type=volume,src=$volume,dst=/data,readonly,volume-nocopy" \
+      --entrypoint /bin/sh "$image" -ec "$layout_check"'
+check_layout "$1"
+tar -C "$data" -czf - .
+' cortex-snapshot "$key_source" > "$partial"
+    gzip -t "$partial"
+    tar -tzf "$partial" >/dev/null
+    # A writer might have restarted after the initial check. Catch writers
+    # that are still running before publishing, but this is NOT a lock:
+    # an operator must keep the volume quiescent throughout the snapshot.
+    running=$(docker ps --filter "volume=$volume" --format '{{.ID}}')
+    [ -z "$running" ] || fail 'A container started using the data volume during the snapshot; discard the partial archive and stop all writers.'
+    if [ "$1" = backup-container ]; then
+      # Human-readable provenance, not an instruction to pull or trust an
+      # image. Restore uses it only when explicitly supplied by the operator.
+      printf '%s\n' "$image" > "$work/image-id"
+    fi
+    final="$work/data.tar.gz"
+    mv "$partial" "$final"
+    printf '%s\n' "$final"
+    ;;
+  restore-new)
+    [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage
+    if [ "$#" -eq 3 ]; then
+      valid_image_id "$3" || fail 'Supply an exact local sha256 image ID, not a tag or registry digest reference.'
+      image=$3
+    fi
+    archive=$2
+    [ -f "$archive" ] || fail 'Provide a trusted archive from the volume snapshot helper.'
+    gzip -t -- "$archive"
+    tar -tzf "$archive" >/dev/null
+    docker image inspect "$image" >/dev/null
+    # Docker generates a unique new volume. Do not accept an existing target
+    # name from the caller. The original volume is never mounted by restore.
+    volume=$(docker volume create)
+    valid_volume "$volume" || fail 'Docker did not return a valid new volume name.'
+    printf 'Created isolated restore volume: %s\n' "$volume" >&2
+    docker run --rm -i --pull=never --network none --user 0:0 \
+      --mount "type=volume,src=$volume,dst=/data,volume-nocopy" \
+      --entrypoint /bin/sh "$image" -ec "$layout_check"'
+test -z "$(ls -A "$data")"
+tar -C "$data" -xzpf -
+check_layout "$1"
+' cortex-snapshot "$key_source" < "$archive"
+    printf '%s\n' "$volume"
+    ;;
+  *) usage;;
+esac

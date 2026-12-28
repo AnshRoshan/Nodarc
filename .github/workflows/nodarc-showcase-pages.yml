@@ -1,0 +1,80 @@
+name: Nodarc showcase Pages
+
+# Product information only; never publish the app, registry image or repository.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/nodarc-showcase-pages.yml'
+      - 'docs/site/**'
+      - 'public/favicon.svg'
+      - 'public/pwa-192.png'
+      - 'LICENSE'
+      - 'README.md'
+      - 'DEPLOY.md'
+      - 'SECURITY.md'
+      - 'CONTRIBUTING.md'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the staged public product showcase from main'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nodarc-showcase-pages-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  refuse-unexpected-publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && (github.repository != 'AnshRoshan/Nodarc' || github.ref != 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Refuse publication outside the release repository and main
+        run: exit 1
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify static site and in-memory demo
+        run: node --test docs/site/check.mjs
+      - name: Stage only allowlisted public files
+        run: |
+          mkdir "$RUNNER_TEMP/nodarc-showcase"
+          node docs/site/build.mjs "$RUNNER_TEMP/nodarc-showcase/site"
+      - name: Upload reviewed static artifact
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main' && inputs.publish
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/nodarc-showcase/site
+          retention-days: 1
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main' && inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish static artifact only
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

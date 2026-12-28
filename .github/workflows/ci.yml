@@ -1,0 +1,69 @@
+name: build-image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this reviewed main revision to GHCR after its isolated smoke test
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: github.event_name == 'push' || !inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: nodarc-validate-image-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-smoke-image
+
+  refuse-other-release-targets:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && (github.repository != 'AnshRoshan/Nodarc' || github.ref != 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: |
+          echo 'An image may be published only from the reviewed AnshRoshan/Nodarc main branch.' >&2
+          exit 1
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: nodarc-publish-image-main
+      cancel-in-progress: false
+    steps:
+      - name: Require a new release request rather than replaying an older run
+        if: github.run_attempt != '1'
+        run: |
+          echo 'Start a fresh main publish workflow instead of re-running an old release.' >&2
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: tested
+        uses: ./.github/actions/build-smoke-image
+      - name: Log in to GHCR for the explicit release only
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the smoke-tested image and check anonymous access
+        env:
+          TESTED_IMAGE_ID: ${{ steps.tested.outputs.image-id }}
+        run: node scripts/publish-smoked-image.mjs

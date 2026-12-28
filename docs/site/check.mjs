@@ -1,0 +1,110 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, rm, lstat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+
+const source = dirname(fileURLToPath(import.meta.url));
+const root = resolve(source, "../..");
+import { createDemo, searchMessages, sendMessage, togglePin, addNote, removeNote, saveBrief, MAX_MESSAGES, MAX_NOTES, MAX_PINS } from "./demo-state.js";
+
+const documents = {
+  "INSTALL.txt": "README.md",
+  "DEPLOY.txt": "DEPLOY.md",
+  "SECURITY.txt": "SECURITY.md",
+  "CONTRIBUTING.txt": "CONTRIBUTING.md",
+  "LICENSE.txt": "LICENSE",
+};
+const pageFiles = [...Object.keys(documents), "demo-state.js", "demo.css", "demo.html", "demo.js", "index.html", "style.css"];
+const assets = ["pwa-192.png", "favicon.svg"];
+test("the lightweight standalone site stages only allowlisted files and exact documents", async () => {
+  const work = await mkdtemp(join(tmpdir(), "nodarc-showcase-test-"));
+  try {
+    const output = join(work, "site");
+    const build = () => spawnSync(process.execPath, [join(source, "build.mjs"), output], {encoding:"utf8"});
+    const first = build();
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual((await readdir(output)).sort(), [...pageFiles, "assets"].sort());
+    assert.deepEqual((await readdir(join(output,"assets"))).sort(), [...assets].sort());
+    for (const file of assets) {
+      assert.deepEqual(await readFile(join(output,"assets",file)), await readFile(join(root, "public", file)), file);
+    }
+    for (const [file, upstream] of Object.entries(documents))
+      assert.deepEqual(await readFile(join(output, file)), await readFile(join(root, upstream)), file);
+    const page = await readFile(join(output, "index.html"), "utf8");
+    const base = "https://example.invalid/nodarc/";
+    for (const [, asset] of page.matchAll(/\b(?:src|href)=["'](\.\/[^"']+)["']/g)) {
+      assert.ok(new URL(asset, base).href.startsWith(base), asset);
+      assert.ok((await lstat(join(output, asset))).isFile(), asset);
+    }
+    for (const file of [...pageFiles, ...assets.map(file => "assets/" + file)])
+      assert.ok((await lstat(join(output, file))).isFile(), file);
+    assert.match(page, /Content-Security-Policy/);
+    assert.match(page, /connect-src 'none'/);
+    assert.match(page, /<title>Nodarc/);
+    assert.doesNotMatch(page, /cortex|scene\.glb|<script\b/i);
+    assert.match(page, /href="\.\/demo\.html"/);
+    const demo = await readFile(join(output,"demo.html"), "utf8");
+    assert.match(demo, /interactive demo · simulated/i);
+    assert.match(demo, /connect-src 'none'/);
+    assert.match(demo, /No account, real teammates, or server connection/);
+    assert.doesNotMatch(demo, /(?:src|stylesheet|action)=["']https?:\/\//i);
+    assert.doesNotMatch(demo, /<form\b/i);
+    for (const [, asset] of demo.matchAll(/\b(?:src|href)=["'](\.\/[^"']+)["']/g)) {
+      const url = new URL(asset, base);
+      assert.ok(url.href.startsWith(base), asset);
+      assert.ok((await lstat(join(output, url.pathname.slice(new URL(base).pathname.length)))).isFile(), asset);
+    }
+    for (const file of ["demo.js","demo-state.js"]) {
+      const js = await readFile(join(output,file),"utf8");
+      assert.doesNotMatch(js, /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|localStorage|sessionStorage|indexedDB|sendBeacon)\b/);
+      assert.doesNotMatch(js, /\.innerHTML\b|\.insertAdjacentHTML\b/);
+    }
+    assert.match(page, /no public hosted login/i);
+    assert.doesNotMatch(page, /(?:src|stylesheet|action)=["']https?:\/\//i);
+    assert.doesNotMatch(page, /<form\b/i);
+    assert.match(page, /href="\.\/LICENSE\.txt"/);
+    assert.notEqual(build().status, 0, "refuse overwrite of existing output");
+    const bad = spawnSync(process.execPath, [join(source,"build.mjs"), join(source,"must-not-build")]);
+    assert.notEqual(bad.status, 0, "refuse output within checkout");
+  } finally {
+    await rm(work, {recursive:true,force:true});
+  }
+});
+
+
+test("demo conversations support scoped literal search, replies and group pins only", () => {
+  const demo = createDemo();
+  assert.deepEqual(searchMessages(demo,"launch","handoff").map(m=>m.id),[2]);
+  assert.equal(searchMessages(demo,"general","handoff").length,0);
+  assert.equal(searchMessages(demo,"launch","[.*]").length,0);
+  const row=sendMessage(demo,"launch","  <b>fictional</b>  ",2);
+  assert.equal(row.body,"<b>fictional</b>");assert.equal(row.replyTo,2);
+  assert.equal(sendMessage(demo,"launch","Cross-room reply",6),null);
+  assert.equal(sendMessage(demo,"brief","Not a conversation"),null);
+  assert.equal(sendMessage(demo,"launch"," "),null);
+  assert.equal(togglePin(demo,"mira",6),null);
+  assert.equal(togglePin(demo,"launch",6),null);
+  assert.equal(togglePin(demo,"launch",row.id),true);
+  assert.equal(togglePin(demo,"launch",row.id),false);
+  assert.deepEqual(demo.pins.launch,[1]);
+});
+
+test("demo enforces finite local data and fresh fixtures on reset", () => {
+  const demo=createDemo();
+  assert.equal(sendMessage(demo,"launch","x".repeat(801)),null);
+  while(demo.threads.launch.length<MAX_MESSAGES)assert.ok(sendMessage(demo,"launch","fixture"));
+  assert.equal(sendMessage(demo,"launch","capacity"),null);
+  for(const row of demo.threads.launch.slice(1,MAX_PINS))assert.equal(togglePin(demo,"launch",row.id),true);
+  assert.equal(togglePin(demo,"launch",demo.threads.launch[MAX_PINS].id),null);
+  assert.ok(saveBrief(demo,"A new fictional document"));assert.equal(saveBrief(demo,"x".repeat(4001)),false);
+  assert.equal(addNote(demo," "),null);
+  while(demo.notes.length<MAX_NOTES)assert.ok(addNote(demo,"fixture note"));
+  assert.equal(addNote(demo,"capacity"),null);
+  assert.equal(removeNote(demo,1),true);assert.equal(removeNote(demo,1),false);
+  const fresh=createDemo();
+  assert.equal(fresh.threads.launch.length,3);assert.deepEqual(fresh.pins.launch,[1]);
+  assert.equal(fresh.notes.length,3);assert.notEqual(fresh.brief,demo.brief);
+});

@@ -1,0 +1,26 @@
+name: cortex-hero-check
+on:
+  pull_request:
+    paths:
+      - 'src/Landing.tsx'
+      - 'src/SharedSurfaceHero.tsx'
+      - 'public/cortex-hero/**'
+      - 'scripts/cortex-hero/**'
+      - '.github/workflows/cortex-hero-check.yml'
+permissions:
+  contents: read
+jobs:
+  local-3d-asset-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify locally bundled asset and rebuild
+        working-directory: scripts/cortex-hero
+        run: |
+          npm ci --no-audit --no-fund
+          node --test check.mjs
+          npm run build
+          git diff --exit-code -- ../../public/cortex-hero/scene.js

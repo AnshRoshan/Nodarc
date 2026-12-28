@@ -1,0 +1,6 @@
+# Caddy fetches and renews a free Let's Encrypt cert for $DOMAIN automatically.
+{$DOMAIN} {
+	encode gzip
+	# Embedded Caddy shares the app container; standalone Compose Caddy does not.
+	reverse_proxy {$CORTEX_UPSTREAM:127.0.0.1:3030}
+}

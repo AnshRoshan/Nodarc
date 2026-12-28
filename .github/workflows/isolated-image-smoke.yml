@@ -1,0 +1,68 @@
+name: isolated-image-smoke
+
+# Explicit release-candidate check only. Do not build on each PR or push.
+on:
+  workflow_dispatch:
+    inputs:
+      browser_e2e:
+        description: 'Also verify actual disposable browser/backend human workflows'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-image-smoke-main
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      # Build once, load the image in the same disposable runner and do not
+      # log in to a registry, push, publish artifacts or export a new cache.
+      - name: Build and load the reviewed main image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: nodarc:local
+          load: true
+          push: false
+          cache-from: type=gha
+
+      - name: Run isolated container smoke
+        run: sh scripts/smoke-local-image.sh
+
+      # Optional actual Caddy/Rust/SQLite browser test, reusing the loaded image.
+      # This standard runner is disposable and does not use real accounts.
+      - uses: actions/setup-node@v7
+        if: inputs.browser_e2e
+        with:
+          node-version: "22.14.0"
+
+      - name: Install pinned browser test tooling
+        if: inputs.browser_e2e
+        env:
+          CORTEX_E2E_DEPS: ${{ runner.temp }}/cortex-release-e2e
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/cortex-release-browsers
+        run: |
+          npm install --prefix "$CORTEX_E2E_DEPS" --no-save --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$CORTEX_E2E_DEPS/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Run actual disposable browser and backend fixture
+        if: inputs.browser_e2e
+        env:
+          CORTEX_E2E_DEPS: ${{ runner.temp }}/cortex-release-e2e
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/cortex-release-browsers
+        run: node scripts/release-browser-e2e.mjs

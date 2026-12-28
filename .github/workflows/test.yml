@@ -1,0 +1,89 @@
+name: test
+
+# Validate every pull request and push to main. The separate build-image
+# workflow validates images and handles explicitly requested publications.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rustpad-server
+      # Log the compiler/test failure as a check annotation as well as in the
+      # step log, so failures stay visible when the Actions log CDN is down.
+      # --lib alone skips the integration targets in rustpad-server/tests/.
+      - name: Rust unit and integration tests
+        shell: bash
+        run: |
+          if cargo test --locked --lib --tests --manifest-path rustpad-server/Cargo.toml > /tmp/cortex-test.log 2>&1; then
+            cat /tmp/cortex-test.log
+          else
+            cat /tmp/cortex-test.log
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          lines = Path('/tmp/cortex-test.log').read_text(errors='replace').splitlines()
+          lines = [re.sub(r'\x1b\[[0-9;]*m', '', line) for line in lines]
+          lines = [line for line in lines if not line.lstrip().startswith('Compiling ')]
+          # GitHub command protocol: escape newlines so the error is one annotation.
+          excerpt = '\n'.join(lines[-120:])
+          for i in range(0, min(len(excerpt), 24000), 3000):
+              part = excerpt[i:i+3000].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f'::error title=Rust tests failed ({i//3000+1})::{part}')
+          PY
+            exit 1
+          fi
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate the no-build and source Compose configurations
+        shell: bash
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.dev.yml config --quiet
+          DOMAIN=workspace.example docker compose -f docker-compose.prod.yml config --quiet
+          ref="ghcr.io/anshroshan/nodarc@sha256:$(printf '%064d' 0)"
+          for file in docker-compose.yml docker-compose.prod.yml; do
+            DOMAIN=workspace.example NODARC_IMAGE="$ref" docker compose -f "$file" config --images | grep -Fx "$ref"
+          done
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - run: wasm-pack build rustpad-wasm
+      # Pinned exact LTS (not `lts/*`): resolving the alias fetches the
+      # nodejs.org version manifest, which intermittently fails on GitHub
+      # runners with "self-signed certificate" (runner TLS interception). An
+      # exact version skips that manifest lookup — and 22.14.0 is usually
+      # already in the runner's tool cache, so no download happens at all.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.14.0"
+      - run: npm ci
+      - name: Frontend focused tests
+        shell: bash
+        run: |
+          shopt -s nullglob
+          tests=(scripts/*.test.mjs tests/*.test.mjs)
+          if (( ${#tests[@]} == 0 )); then
+            echo "No frontend focused tests found" >&2
+            exit 1
+          fi
+          node --experimental-strip-types --test "${tests[@]}"
+      - run: npm run check
+      - run: npm run build

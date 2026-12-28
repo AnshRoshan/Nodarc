@@ -1,0 +1,363 @@
+import {
+  Box,
+  Button,
+  FormControl,
+  FormLabel,
+  HStack,
+  Icon,
+  IconButton,
+  Input,
+  Modal,
+  ModalBody,
+  ModalCloseButton,
+  ModalContent,
+  ModalFooter,
+  ModalHeader,
+  ModalOverlay,
+  Text,
+  VStack,
+  useDisclosure,
+  useToast,
+} from "@chakra-ui/react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { LuChartColumn, LuPlus, LuX } from "react-icons/lu";
+
+import { createGroupPoll, voteGroupPoll } from "./api";
+import type { ChatPoll } from "./api";
+import { createMessageDeliveryGuard } from "./chatMessageDelivery";
+import { chatAccessLost } from "./chatSessionScope";
+
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+function bounded(value: string, max: number) {
+  return (
+    value.trim().length > 0 &&
+    bytes(value.trim()) <= max &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(value.trim())
+  );
+}
+
+export function validPollDraft(question: string, options: string[]) {
+  const labels = options.map((s) => s.trim().toLowerCase());
+  return (
+    bounded(question, 500) &&
+    options.length >= 2 &&
+    options.length <= 6 &&
+    options.every((s) => bounded(s, 160)) &&
+    new Set(labels).size === labels.length
+  );
+}
+
+// A request may finish in its original room after navigation. Abort on
+// unmount, never start a second mutation, and never update the departed UI.
+function usePollRequest() {
+  const active = useRef(false);
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, []);
+  function start() {
+    if (!active.current || pending.current) return null;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    return request;
+  }
+  function current(request: AbortController) {
+    return (
+      active.current && pending.current === request && !request.signal.aborted
+    );
+  }
+  function finish(request: AbortController) {
+    if (current(request)) {
+      pending.current = null;
+      setBusy(false);
+    }
+  }
+  return { busy, start, current, finish };
+}
+
+export function CreatePollButton({
+  groupId,
+  refreshGroup,
+  onDenied,
+  disabled,
+}: {
+  groupId: number;
+  refreshGroup: () => Promise<boolean>;
+  onDenied: () => void;
+  disabled?: boolean;
+}) {
+  const { isOpen, onOpen, onClose } = useDisclosure();
+  const [question, setQuestion] = useState("");
+  const [options, setOptions] = useState(["", ""]);
+  const [delivery] = useState(createMessageDeliveryGuard);
+  const [notice, setNotice] = useState<"unconfirmed" | "offline" | null>(null);
+  const request = usePollRequest();
+  const toast = useToast();
+  const valid = validPollDraft(question, options);
+  function dismiss() {
+    if (request.busy) return;
+    setQuestion("");
+    setOptions(["", ""]);
+    onClose();
+  }
+  async function create() {
+    if (disabled || !valid || delivery.phase !== "ready") return;
+    const op = request.start();
+    if (!op) return;
+    try {
+      const result = await delivery.post(async () => {
+        await createGroupPoll(groupId, question.trim(), options.map((s) => s.trim()), op.signal);
+      });
+      if (!request.current(op) || result === "blocked") return;
+      if (result === "unconfirmed") {
+        // A lost acknowledgement may follow a committed insert. Never leave a
+        // filled-out Post button ready to dispatch the same poll again.
+        setNotice("unconfirmed");
+        setQuestion("");
+        setOptions(["", ""]);
+        return;
+      }
+      setQuestion("");
+      setOptions(["", ""]);
+      onClose();
+      void refreshGroup();
+    } catch (error) {
+      if (!request.current(op)) return;
+      if (chatAccessLost(error)) { onDenied(); return; }
+      toast({ title: "Poll not posted", description: "Review the question and options.", status: "error", duration: 3500 });
+    } finally {
+      request.finish(op);
+    }
+  }
+  async function review() {
+    if (disabled || delivery.phase !== "unconfirmed") return;
+    const op = request.start();
+    if (!op) return;
+    try {
+      const fresh = await delivery.refresh(refreshGroup);
+      if (!request.current(op)) return;
+      if (!fresh) { setNotice("offline"); return; }
+      setNotice(null);
+      onClose();
+      toast({ title: "Group refreshed", description: "Look for your poll before starting another. Nothing was reposted.", status: "info", duration: 5000 });
+    } finally {
+      request.finish(op);
+    }
+  }
+  return (
+    <>
+      <IconButton
+        aria-label="Create group poll"
+        title="Create group poll"
+        icon={<Icon as={LuChartColumn} />}
+        variant="ghost"
+        type="button"
+        size="sm"
+        color="ink.muted"
+        isDisabled={disabled}
+        onClick={onOpen}
+      />
+      <Modal
+        isOpen={isOpen}
+        onClose={dismiss}
+        isCentered
+        closeOnEsc={!request.busy}
+        closeOnOverlayClick={!request.busy}
+        size="sm"
+      >
+        <ModalOverlay />
+        <ModalContent>
+          <ModalHeader>Create group poll</ModalHeader>
+          <ModalCloseButton isDisabled={request.busy} />
+          <ModalBody>
+            {notice ? (
+              <Text role="status">
+                {notice === "offline" ? "Could not refresh this group. " : "Poll creation was not confirmed. "}
+                Your poll may already be in the group. Refresh and check before posting another.
+              </Text>
+            ) : <VStack align="stretch" spacing={3}>
+              <Text fontSize="sm" color="ink.muted">
+                One choice per person. Members can change their own vote;
+                results are shared as totals only.
+              </Text>
+              <FormControl isRequired>
+                <FormLabel>Question</FormLabel>
+                <Input
+                  value={question}
+                  maxLength={500}
+                  isDisabled={request.busy}
+                  onChange={(e) => setQuestion(e.target.value)}
+                />
+              </FormControl>
+              {options.map((label, i) => (
+                <FormControl key={i} isRequired>
+                  <FormLabel>Option {i + 1}</FormLabel>
+                  <HStack>
+                    <Input
+                      value={label}
+                      maxLength={160}
+                      isDisabled={request.busy}
+                      onChange={(e) =>
+                        setOptions((prev) =>
+                          prev.map((old, j) =>
+                            j === i ? e.target.value : old,
+                          ),
+                        )
+                      }
+                    />
+                    {options.length > 2 && (
+                      <IconButton
+                        aria-label={`Remove option ${i + 1}`}
+                        icon={<Icon as={LuX} />}
+                        size="sm"
+                        variant="ghost"
+                        type="button"
+                        isDisabled={request.busy}
+                        onClick={() =>
+                          setOptions((prev) => prev.filter((_, j) => j !== i))
+                        }
+                      />
+                    )}
+                  </HStack>
+                </FormControl>
+              ))}
+              {options.length < 6 && (
+                <Button
+                  leftIcon={<Icon as={LuPlus} />}
+                  variant="ghost"
+                  type="button"
+                  size="sm"
+                  isDisabled={request.busy}
+                  onClick={() => setOptions((prev) => [...prev, ""])}
+                >
+                  Add option
+                </Button>
+              )}
+              <Text fontSize="xs" color="ink.muted">
+                Use 2–6 distinct options. The question and options cannot be
+                edited after posting.
+              </Text>
+            </VStack>}
+          </ModalBody>
+          <ModalFooter gap={2}>
+            <Button
+              variant="ghost"
+              type="button"
+              onClick={dismiss}
+              isDisabled={request.busy}
+            >
+              {notice ? "Close" : "Cancel"}
+            </Button>
+            <Button
+              colorScheme="brand"
+              type="button"
+              onClick={notice ? review : create}
+              isDisabled={disabled || (!notice && !valid)}
+              isLoading={request.busy}
+            >
+              {notice ? "Refresh group" : "Post poll"}
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+    </>
+  );
+}
+
+export function PollCard({
+  groupId,
+  messageId,
+  question,
+  poll,
+  onChanged,
+  enabled,
+}: {
+  groupId: number;
+  messageId: number;
+  question: string;
+  poll: ChatPoll;
+  onChanged: () => void;
+  enabled: boolean;
+}) {
+  const request = usePollRequest();
+  const toast = useToast();
+  const total = poll.options.reduce((sum, o) => sum + o.votes, 0);
+  async function choose(position: number) {
+    if (!enabled || poll.my_choice === position) return;
+    const op = request.start();
+    if (!op) return;
+    try {
+      await voteGroupPoll(groupId, messageId, position, op.signal);
+      if (request.current(op)) onChanged();
+    } catch {
+      if (request.current(op))
+        toast({
+          title: "Could not confirm vote",
+          status: "error",
+          duration: 2500,
+        });
+    } finally {
+      request.finish(op);
+    }
+  }
+  return (
+    <Box minW="min(180px, 100%)" as="section" aria-label="Group poll">
+      <HStack spacing={1.5} mb={1}>
+        <Icon as={LuChartColumn} />
+        <Text fontSize="xs" fontWeight={700}>
+          Poll
+        </Text>
+      </HStack>
+      <Text fontWeight={600} mb={2} overflowWrap="anywhere">
+        {question}
+      </Text>
+      <VStack
+        align="stretch"
+        spacing={1.5}
+        role="group"
+        aria-label="Poll options"
+      >
+        {poll.options.map((option) => (
+          <Button
+            key={option.position}
+            type="button"
+            variant="outline"
+            size="sm"
+            w="full"
+            h="auto"
+            minH="36px"
+            whiteSpace="normal"
+            justifyContent="space-between"
+            gap={2}
+            px={2}
+            py={1.5}
+            aria-pressed={poll.my_choice === option.position}
+            isDisabled={!enabled || request.busy}
+            onClick={() => choose(option.position)}
+            color="inherit"
+            borderColor="currentColor"
+          >
+            <Text as="span" textAlign="left" overflowWrap="anywhere">
+              {poll.my_choice === option.position ? "✓ " : ""}
+              {option.label}
+            </Text>
+            <Text as="span" flexShrink={0}>
+              {option.votes}
+            </Text>
+          </Button>
+        ))}
+      </VStack>
+      <Text fontSize="xs" opacity={0.85} mt={2} role="status">
+        {total} {total === 1 ? "vote" : "votes"} ·{" "}
+        {poll.my_choice == null ? "Choose one" : "You can change your vote"}
+      </Text>
+    </Box>
+  );
+}

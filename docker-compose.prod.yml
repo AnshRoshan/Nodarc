@@ -1,0 +1,46 @@
+# Production: Nodarc behind Caddy (automatic HTTPS).
+# Usage on the server:
+#   DOMAIN=<your-ip>.sslip.io docker compose -f docker-compose.prod.yml up -d --build
+name: nodarc-prod
+
+services:
+  nodarc-app:
+    # Run the local build unless the operator explicitly selects a verified
+    # image. Never silently pull a same-named image from a public registry.
+    image: ${NODARC_IMAGE:-nodarc:local}
+    pull_policy: never
+    build: .
+    restart: unless-stopped
+    environment:
+      - SQLITE_URI=sqlite:///data/authpad.db
+      - COOKIE_SECURE=1
+      - RUST_LOG=info
+      - CORTEX_AUDIT_RETENTION_DAYS=${CORTEX_AUDIT_RETENTION_DAYS:-180}
+      # Required on fresh installs only. Existing accounts are never reseeded.
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    volumes:
+      - nodarc-data:/data
+    # No published ports: only Caddy can reach it, over the compose network.
+
+  nodarc-proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:?set DOMAIN, e.g. 203.0.113.9.sslip.io}
+      # The separate Caddy container reaches the app through Compose service DNS.
+      - CORTEX_UPSTREAM=nodarc-app:3030
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - nodarc-proxy-data:/data
+      - nodarc-proxy-config:/config
+    depends_on:
+      - nodarc-app
+
+volumes:
+  nodarc-data:
+  nodarc-proxy-data:
+  nodarc-proxy-config:
