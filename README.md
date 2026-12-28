@@ -180,7 +180,17 @@ validation, a sign-in check or an upgrade/restore verification. A brief
 service-unavailable response during normal maintenance can be expected; use
 a moderate probe interval (for example 30 seconds) and require repeated
 failures before alerting. Do not automatically restart the server on a single
-503. The current Docker restart and health-check policies are unchanged.
+503. The Docker image runs this control database probe on loopback every 30 seconds
+against the app's configured `PORT` (3030 by default), including when Caddy
+fronts the app. It allows a 60-second startup grace period and marks the
+container unhealthy after three consecutive failures. Inspect its health
+with `docker ps` or `docker inspect --format '{{.State.Health.Status}}' nodarc`
+(replace the container name if necessary). This requires an image with the
+health check built in. A later successful probe can restore healthy status;
+Docker's normal standalone restart policy does not restart a running container
+solely because it is unhealthy. The check does not probe Caddy, certificate
+validity or external routes, and does not use a network proxy or follow
+redirects. For those checks, use the actual HTTPS address separately.
 
 ### First team setup
 

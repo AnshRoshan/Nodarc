@@ -72,7 +72,7 @@ for mode in caddy direct; do
     caddy)
       # Explicit HTTP disables Caddy's automatic TLS/certificate issuance.
       created=$(create_fixture -e DOMAIN=http://127.0.0.1:8080)
-      probe='test -s /data/authpad.db; wget -q -T 2 -O - http://127.0.0.1:8080/ | grep -Fq "id=\"root\""'
+      probe='test -s /data/authpad.db; sh /usr/local/share/nodarc/check-readiness.sh; wget -q -T 2 -O - http://127.0.0.1:8080/ | grep -Fq "id=\"root\""'
       ;;
     direct)
       # No DOMAIN, --init, entrypoint override, published port or named volume.
@@ -83,6 +83,7 @@ for mode in caddy direct; do
         test -s /app/dist/licenses/sheetjs-0.20.3-attribution.txt
         test -s /data/authpad.db
         test "$(wget -q -T 2 -O - http://127.0.0.1:3030/api/ready)" = ready
+        sh /usr/local/share/nodarc/check-readiness.sh
         wget -q -T 2 -O - http://127.0.0.1:3030/ | grep -Fq "id=\"root\""'
       ;;
   esac
@@ -111,4 +112,4 @@ for mode in caddy direct; do
   local_docker rm -v "$container" >/dev/null
   container=
 done
-printf 'Passed: %s served the signed-out app through Caddy and directly on 3030. Direct mode also passed database readiness with Tini as PID 1. Both exited with expected TERM status 143. No graceful child shutdown, TLS, external networking or existing data was verified.\n' "$image"
+printf 'Passed: %s served the signed-out app through Caddy and directly on 3030. Both modes passed the image read-readiness probe; direct mode also verified Tini as PID 1. Both exited with expected TERM status 143. No graceful child shutdown, TLS, external networking or existing data was verified.\n' "$image"

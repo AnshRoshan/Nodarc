@@ -59,6 +59,7 @@ case "$1" in
       *) exit 5;;
     esac;;
   exec)
+    case "$5" in *"sh /usr/local/share/nodarc/check-readiness.sh"*) :;; *) exit 11;; esac
     if [ "$2" = "$DIRECT_ID" ] && [ "$CASE" = direct-probe-failure ]; then exit 1; fi
     if [ "$CASE" = probe-retry ] && [ ! -e "$LOG.first" ]; then : > "$LOG.first"; exit 1; fi;;
   stop) :;;
@@ -84,6 +85,7 @@ esac
 test("preflight covers Caddy and Tini/direct startup on the same exact local image", posix, async t => {
   const { status, stdout, calls } = await fixture(t, "probe-retry");
   assert.equal(status, 0);
+  assert.match(stdout, /Both modes passed the image read-readiness probe/);
   assert.match(stdout, /No graceful child shutdown, TLS/);
   const args = ["create", "--pull=never", "--network", "none",
     "-e", "ADMIN_PASSWORD", "-e", "ADMIN_USERNAME=nodarc-smoke"];
@@ -93,13 +95,14 @@ test("preflight covers Caddy and Tini/direct startup on the same exact local ima
   ]);
   const probes = calls.filter(x => x[0] === "exec");
   assert.deepEqual(probes.map(x => x[1]), [id, id, directId]);
-  assert.match(probes[0].at(-1), /test -s \/data\/authpad.db; wget .*http:\/\/127.0.0.1:8080\//u);
+  assert.match(probes[0].at(-1), /test -s \/data\/authpad.db; sh \/usr\/local\/share\/nodarc\/check-readiness\.sh; wget .*http:\/\/127.0.0.1:8080\//u);
   assert.deepEqual(probes[2].slice(0, -1), ["exec", directId, "/bin/sh", "-ec"]);
   assert.match(probes[2].at(-1), /cat \/proc\/1\/comm.*= tini/u);
   assert.match(probes[2].at(-1), /test -s \/usr\/local\/share\/licenses\/nodarc\/LICENSE/u);
   assert.match(probes[2].at(-1), /test -s \/app\/dist\/licenses\/sheetjs-0\.20\.3-LICENSE\.txt/u);
   assert.match(probes[2].at(-1), /test -s \/app\/dist\/licenses\/sheetjs-0\.20\.3-attribution\.txt/u);
   assert.match(probes[2].at(-1), /http:\/\/127.0.0.1:3030\/api\/ready.*= ready/u);
+  assert.match(probes[2].at(-1), /^\s*sh \/usr\/local\/share\/nodarc\/check-readiness\.sh$/m);
   assert.match(probes[2].at(-1), /http:\/\/127.0.0.1:3030\/ .*grep/u);
   assert.deepEqual(calls.filter(x => x[0] === "stop" || x[0] === "rm"), [
     ["stop", "-t", "12", id], ["rm", "-v", id],

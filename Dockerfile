@@ -108,6 +108,7 @@ COPY LICENSE /usr/local/share/licenses/nodarc/LICENSE
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY docker-entrypoint.sh /usr/local/bin/entrypoint
 COPY scripts/volume-snapshot.sh /usr/local/share/nodarc/volume-snapshot.sh
+COPY scripts/check-readiness.sh /usr/local/share/nodarc/check-readiness.sh
 RUN chmod +x /usr/local/bin/entrypoint
 USER app
 # XDG_* point Caddy's cert store at the /data volume so certs persist across restarts.
@@ -115,4 +116,5 @@ ENV SQLITE_URI=sqlite:///data/authpad.db \
     XDG_DATA_HOME=/data \
     XDG_CONFIG_HOME=/data
 EXPOSE 80 443 3030
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD [ "sh", "/usr/local/share/nodarc/check-readiness.sh" ]
 ENTRYPOINT [ "entrypoint" ]
