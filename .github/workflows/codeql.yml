@@ -1,7 +1,9 @@
 name: codeql
 
 # GitHub's free static security analysis (CodeQL) for public repos. Results show
-# up under the Security → Code scanning tab. JS/TS needs no build step.
+# up under the Security → Code scanning tab. Both JS/TS and Rust use the
+# supported no-build mode; Rust analysis can process build scripts/macros
+# with cargo/rustup already installed on the GitHub-hosted Ubuntu runner.
 on:
   push:
     branches: [main]
@@ -21,13 +23,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [javascript-typescript]
+        language: [javascript-typescript, rust]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: github/codeql-action/init@v4.39.7
         with:
           languages: ${{ matrix.language }}
+          build-mode: none
       - uses: github/codeql-action/analyze@v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
