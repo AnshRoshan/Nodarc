@@ -180,6 +180,12 @@ tar -C "$data" -czf - .
       image=$3
     fi
     archive=$2
+    # A failed backup can leave a complete tar/gzip stream under the
+    # unpublished .part name (for example, if a writer restarted). Byte
+    # integrity is not evidence of a successfully quiesced snapshot.
+    case "$archive" in
+      *.part) fail 'Refusing an unpublished partial snapshot; choose a finished backup.';;
+    esac
     [ -f "$archive" ] || fail 'Provide a trusted archive from the volume snapshot helper.'
     gzip -t -- "$archive"
     tar -tzf "$archive" >/dev/null

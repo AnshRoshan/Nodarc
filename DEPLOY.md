@@ -709,8 +709,12 @@ The helper checks the existing volume, pins the exact local image ID from
 `nodarc:local` before creating a container, refuses a running writer, mounts the data read-only, and archives the entire `/data` tree
 (including SQLite sidecars, keys, blobs and org databases, if present). It checks
 the compressed archive before publishing `data.tar.gz` in a private backup
-subdirectory. A failure leaves a `.part` file, not a successful backup. Restart
-the original stopped app after the backup attempt; do not remove its volume.
+subdirectory. A failure can leave an unpublished `.part` file even if its
+gzip/tar structure is valid (for example, a writer restarted). The restore
+helper refuses that suffix before touching Docker. Do not rename or alias
+a partial archive to bypass the refusal; take a new stopped snapshot instead.
+Restart the original stopped app after the backup attempt; do not remove its
+volume.
 Archive integrity checks are not a successful database restore rehearsal. Store
 the result encrypted and separately from the source disk.
 
