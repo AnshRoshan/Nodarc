@@ -62,6 +62,8 @@ import useLocalStorageState from "use-local-storage-state";
 import PasswordResetDialog from "./PasswordResetDialog";
 import DesktopNotificationPreference from "./DesktopNotificationPreference";
 import { AccountInvitationsPanel } from "./AccountInvitationsPanel";
+import AccountRoleDialog from "./AccountRoleDialog";
+import { reviewRoleChange, sameRoleActor, type RoleChangeReview } from "./accountRoleChange";
 import * as api from "./api";
 import { Me } from "./api";
 import { EditorPrefs, useEditorPrefs } from "./editorPrefs";
@@ -1340,6 +1342,8 @@ function ActivityPanel() {
 function OrgMembersPanel({ me }: { me: Me }) {
   const toast = useToast();
   const [members, setMembers] = useState<api.AdminUser[]>([]);
+  const [roleReview, setRoleReview] = useState<RoleChangeReview | null>(null);
+  useLayoutEffect(() => { setRoleReview(null); }, [me.email, me.role]);
   const [resetTarget, setResetTarget] = useState<api.AdminUser | null>(null);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -1371,6 +1375,11 @@ function OrgMembersPanel({ me }: { me: Me }) {
   // scoped members endpoint. A stale row is never authority for an invitation:
   // the isolated manager rechecks this scope against the server before use.
   const own = members.find(m => m.email === me.email && m.role === "admin");
+  const admittedRoleReview = roleReview && sameRoleActor(roleReview, me) &&
+    own?.id === roleReview.actor.id && own?.org_id === roleReview.actor.orgId && own?.org_name === roleReview.actor.orgName;
+  useLayoutEffect(() => {
+    if (roleReview && !admittedRoleReview) setRoleReview(null);
+  }, [roleReview, admittedRoleReview]);
   return (
     <>
       <PanelHead title="Org members" sub="Create accounts and manage people in your org only. The owner manages org assignment and cross-org access." />
@@ -1422,8 +1431,8 @@ function OrgMembersPanel({ me }: { me: Me }) {
                 ) : (
                   <>
                     <Select aria-label={`Role for ${member.email}`} size="xs" w="105px" bg="surface.raised" value={member.role}
-                      isDisabled={busy}
-                      onChange={(e) => void run(() => api.adminUpdateUser(member.id, { role: e.target.value }), "Role updated; member signed out")}>
+                      isDisabled={busy || !own}
+                      onChange={(e) => setRoleReview(reviewRoleChange(me, members, member, e.target.value))}>
                       <option value="user">Member</option><option value="admin">Org admin</option>
                     </Select>
                     <Button size="xs" variant="ghost" isDisabled={busy} onClick={() => {
@@ -1452,6 +1461,9 @@ function OrgMembersPanel({ me }: { me: Me }) {
           {members.length === 0 && <Text fontSize="sm" color="ink.muted">No members yet.</Text>}
         </VStack>
       </Card>
+      {roleReview && admittedRoleReview && <AccountRoleDialog key={JSON.stringify(roleReview)} review={roleReview}
+        onClose={() => setRoleReview(null)} onRefresh={refresh}
+        onSaved={() => { refresh(); toast({ title: "Role updated; member signed out", status: "success" }); }} />}
       <PasswordResetDialog target={resetTarget} onClose={() => setResetTarget(null)}
         onReset={async (id, password) => {
           await api.adminResetPassword(id, password);
