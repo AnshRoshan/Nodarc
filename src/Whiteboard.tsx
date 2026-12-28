@@ -332,20 +332,20 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
           captureUpdate: "NEVER",
         });
       },
-      onScene: async (value) => {
+      onScene: async (value, isCurrent) => {
         try {
           const remote = parseScene(value);
           let local = sceneRef.current;
           if (!local) return;
           let merged = await reconcileScenes(local, remote, !!pending.current);
-          if (!mounted.current || access.signal.aborted) return;
+          if (!isCurrent() || !mounted.current || access.signal.aborted) return;
 
           // Reconcile once more if a local stroke landed during the async import.
           if (sceneRef.current && sceneRef.current !== local) {
             local = sceneRef.current;
             merged = await reconcileScenes(local, remote, !!pending.current);
           }
-          if (!mounted.current || access.signal.aborted) return;
+          if (!isCurrent() || !mounted.current || access.signal.aborted) return;
           applyScene(merged);
           if (pending.current) pending.current = merged;
         } catch {

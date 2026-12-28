@@ -35,7 +35,7 @@ type ServerMessage = {
 type Options = {
   uri: string;
   onCollaborators: (collaborators: Map<string, BoardCollaborator>) => void;
-  onScene: (scene: unknown) => void | Promise<void>;
+  onScene: (scene: unknown, isCurrent: () => boolean) => void | Promise<void>;
 };
 
 export default class BoardCollab {
@@ -49,8 +49,6 @@ export default class BoardCollab {
   private crypto?: { epk: string; key: CryptoKey };
   private sendQueue: string[] = [];
   private draining = false;
-  private receiveQueue: string[] = [];
-  private receiveDraining = false;
   private presenceTimer: number | null = null;
   private sceneTimer: number | null = null;
   private pendingScene: unknown;
@@ -76,7 +74,6 @@ export default class BoardCollab {
     if (this.sceneTimer != null) window.clearTimeout(this.sceneTimer);
     this.pendingScene = undefined;
     this.sendQueue = [];
-    this.receiveQueue = [];
     this.opening?.close();
     this.ws?.close();
   }
@@ -112,6 +109,31 @@ export default class BoardCollab {
     const generation = ++this.connectionGeneration;
     const ws = new WebSocket(this.options.uri);
     this.opening = ws;
+    // Keep each inbox and its drain on the socket that received the frames.
+    // A slow old decode/scene must not block, mutate, or close its replacement.
+    const inbox: string[] = [];
+    let draining = false;
+    const isCurrent = () =>
+      !this.disposed && generation === this.connectionGeneration &&
+      this.ws === ws && ws.readyState === WebSocket.OPEN;
+    const drain = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (isCurrent() && this.crypto && inbox.length) {
+          const raw = inbox.shift()!;
+          const text = await wsOpen(this.crypto.key, JSON.parse(raw));
+          if (!isCurrent()) return;
+          await this.handleMessage(JSON.parse(text), isCurrent);
+        }
+      } catch {
+        // A stale handshake or malformed frame can require a reconnect, but
+        // only for the connection that produced the failure.
+        if (isCurrent()) ws.close();
+      } finally {
+        draining = false;
+      }
+    };
 
     ws.onopen = async () => {
       if (this.disposed || generation !== this.connectionGeneration) {
@@ -144,21 +166,19 @@ export default class BoardCollab {
       this.enqueue(JSON.stringify({ Presence: this.localPresence }));
     };
     ws.onmessage = ({ data }) => {
-      if (
-        !this.disposed &&
-        generation === this.connectionGeneration &&
-        typeof data === "string"
-      ) {
-        this.receiveQueue.push(data);
-        void this.drainReceive();
+      if (isCurrent() && typeof data === "string") {
+        inbox.push(data);
+        void drain();
       }
     };
     ws.onclose = () => {
+      inbox.length = 0;
       if (generation !== this.connectionGeneration) return;
       if (this.ws === ws) this.ws = undefined;
       if (this.opening === ws) this.opening = undefined;
       this.connecting = false;
       this.crypto = undefined;
+      this.me = -1;
       resetSession();
       this.sendQueue = [];
       this.users = {};
@@ -206,28 +226,7 @@ export default class BoardCollab {
     this.draining = false;
   }
 
-  private async drainReceive() {
-    if (this.receiveDraining) return;
-    this.receiveDraining = true;
-    while (this.receiveQueue.length) {
-      const raw = this.receiveQueue.shift()!;
-      if (!this.crypto) continue;
-      try {
-        const text = await wsOpen(this.crypto.key, JSON.parse(raw));
-        if (!this.disposed) await this.handleMessage(JSON.parse(text));
-      } catch {
-        // The server rotates its ECDH key on restart. Reconnect with a fresh
-        // handshake instead of remaining attached with a stale cached key.
-        if (!this.disposed) {
-          resetSession();
-          this.ws?.close();
-        }
-      }
-    }
-    this.receiveDraining = false;
-  }
-
-  private async handleMessage(message: ServerMessage) {
+  private async handleMessage(message: ServerMessage, isCurrent: () => boolean) {
     if (message.Identity !== undefined) {
       this.me = message.Identity;
       return;
@@ -259,7 +258,7 @@ export default class BoardCollab {
       return;
     }
     if (message.Scene && message.Scene.id !== this.me) {
-      await this.options.onScene(message.Scene.scene);
+      await this.options.onScene(message.Scene.scene, isCurrent);
     }
   }
 
