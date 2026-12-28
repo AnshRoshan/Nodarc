@@ -13,7 +13,7 @@ test("the shared Caddyfile uses embedded loopback by default and production Comp
   assert.doesNotMatch(app, /^\s*ports:/m); // app is private, only Caddy listens publicly
   assert.match(app, /^\s*- COOKIE_SECURE=1\s*$/m);
   const direct = entrypoint.replace(/^\s*#.*$/gm, "");
-  assert.match(direct, /if \[ -z "\$\{DOMAIN:-\}" \]; then\s*if \[ "\$\$" -eq 1 \]; then\s*exec tini -- \.\/rustpad-server\s*fi\s*exec \.\/rustpad-server\s*fi\s*export COOKIE_SECURE=/);
+  assert.match(direct, /if \[ -z "\$\{DOMAIN:-\}" \] \|\| \{ \[ -n "\$\{OWNER_2FA_RESET:-\}" \] && \[ "\$OWNER_2FA_RESET" != 0 \]; \}; then\s*if \[ "\$\$" -eq 1 \]; then\s*exec tini -- \.\/rustpad-server\s*fi\s*exec \.\/rustpad-server\s*fi\s*export COOKIE_SECURE=/);
   assert.match(entrypoint, /export COOKIE_SECURE="\$\{COOKIE_SECURE:-1\}"/);
   assert.match(entrypoint, /\.\/rustpad-server &\s*\n\s*backend_pid=\$!/);
   assert.match(entrypoint, /caddy run --config \/etc\/caddy\/Caddyfile --adapter caddyfile &\s*\n\s*proxy_pid=\$!/);

@@ -433,15 +433,10 @@ Any account can turn on TOTP 2FA from **Account & security** (owner console head
 gear, or the account menu in the workspace). The owner can reset a user's 2FA from
 the Accounts tab (shield icon) if they lose their phone.
 
-**Owner lost their authenticator (break-glass).** The owner is the only account
-nobody else can reset, so recovery is host-level — only you control the EC2 box:
-
-```sh
-# one-shot: clears 2FA on the owner account, then start normally again
-OWNER_2FA_RESET=1 DOMAIN=<ELASTIC_IP>.sslip.io docker compose -f docker-compose.prod.yml up -d
-# sign in with just the password, re-enroll, then bring it back up WITHOUT the flag
-DOMAIN=<ELASTIC_IP>.sslip.io docker compose -f docker-compose.prod.yml up -d
-```
+**Owner lost their authenticator (break-glass).** Recovery is host-level
+only. Follow [offline owner recovery](#2fa-lockout-recovery): it requires
+a matching stopped installation, revokes existing owner sessions and exits
+without serving requests. Re-enroll MFA after restarting normally.
 
 ## Self-hosted access
 
@@ -753,29 +748,66 @@ checkpointing and compaction do not create a backup.
 sudo docker run --rm -v nodarc-data:/d alpine sh -c \
   "apk add -q sqlite && sqlite3 -header -column /d/authpad.db 'SELECT id,email,name,role,totp_enabled FROM users;'"
 ```
-After ANY write (below), always: `sudo docker run --rm -v nodarc-data:/d alpine chown -R 1000:1000 /d && sudo docker restart nodarc`
+For manual maintenance writes, always: `sudo docker run --rm -v nodarc-data:/d alpine chown -R 1000:1000 /d && sudo docker restart nodarc`
 
 ## 2FA lockout recovery
 
-2FA lives per user in `users`: `totp_enabled`, plus the seed in
-`totp_secret_cipher` — sealed, so editing it by hand is useless. The legacy
-`totp_secret` column is kept only for old rows and is NULL once they have been
-backfilled at startup. Fix time first, then:
+First check the authenticator's clock. A regular user's factor can be reset
+by the owner in **Owner console → Accounts → shield**. Do not clear every
+user's factor or edit sealed TOTP values with SQL.
+
+For a locked-out owner, use the host-authorized **offline one-shot mode** in
+images containing this feature. Exactly `OWNER_2FA_RESET=1` in the explicit
+process environment (not an application `.env` file) clears the factors
+and revokes every existing session **only for root/owner accounts** in one
+transaction. It does not change passwords, initialize users, migrate the DB,
+create data keys, decrypt secrets or start the app or Caddy. Empty, unset and
+`0` are inert; other values are rejected. Earlier images can continue normal
+startup on the flag and are not a substitute for this one-shot mode.
+
+Use a reviewed image matching the database schema. Stop the original app and
+all other writers, keep the stopped container intact, and take a protected
+whole-volume backup before recovery. For the default single named `/data`
+volume, including the app in a Compose stack, inspect the actual stopped
+container rather than guessing the volume or image:
 
 ```sh
-# owner locked out — break-glass (clears owner/root 2FA on boot):
-sudo docker rm -f nodarc
-sudo docker run -d --name nodarc -p 80:80 -p 443:443 -e DOMAIN=your-domain.example \
-  -e OWNER_2FA_RESET=1 \
-  -v nodarc-data:/data --restart unless-stopped nodarc:local
-# log in password-only, re-enroll, then restart WITHOUT the flag.
-
-# disable 2FA for EVERYONE (nuclear):
-sudo docker run --rm -v nodarc-data:/d alpine sh -c \
-  "apk add -q sqlite && sqlite3 /d/authpad.db 'UPDATE users SET totp_secret=NULL, totp_secret_cipher=NULL, totp_enabled=0;'"
-sudo docker run --rm -v nodarc-data:/d alpine chown -R 1000:1000 /d && sudo docker restart nodarc
+# APP is the existing stopped app container name or ID, not a proxy.
+# Set it deliberately from your own deployment (Compose: ps -a -q nodarc-app).
+APP=nodarc
+# Confirm the stopped status and default storage configuration privately first.
+# Emit only a verdict for the control DB's URI, never its value or other env.
+DB_LAYOUT=$(docker inspect --format '{{- $db := false -}}{{- $ok := true -}}{{- range .Config.Env -}}{{- if eq (index (split . "=") 0) "SQLITE_URI" -}}{{- if eq . "SQLITE_URI=sqlite:///data/authpad.db" -}}{{- $db = true -}}{{- else -}}{{- $ok = false -}}{{- end -}}{{- end -}}{{- end -}}{{if and $db $ok}}default{{end}}' "$APP")
+IMAGE_ID=$(docker inspect --format '{{.Image}}' "$APP")
+DATA_VOLUME=$(docker inspect --format '{{if eq (len .Mounts) 1}}{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/data")}}{{.Name}}{{end}}{{end}}{{end}}' "$APP")
+test "$(docker inspect --format '{{.State.Status}}' "$APP")" = exited &&
+  test "$DB_LAYOUT" = default &&
+  test -n "$IMAGE_ID" && test -n "$DATA_VOLUME" &&
+  docker volume inspect "$DATA_VOLUME" >/dev/null &&
+  docker image inspect "$IMAGE_ID" >/dev/null &&
+  RUNNING=$(docker ps --filter "volume=$DATA_VOLUME" --format '{{.ID}}') &&
+  test -z "$RUNNING" &&
+  docker run --rm --pull=never --network none \
+    -e OWNER_2FA_RESET=1 \
+    --mount "type=volume,src=$DATA_VOLUME,dst=/data,volume-nocopy" "$IMAGE_ID"
 ```
-A regular user's 2FA is reset by the owner in **Owner console → Accounts → shield**.
+
+Do not add any published ports or restart policy to this disposable recovery
+container, and do not store the reset flag in normal Compose or service
+configuration. For a custom SQLite URI or mounts, adapt the command to the
+**actual existing control database** with its original mount/path and the
+matching image; never initialize a replacement. Recovery refuses a missing,
+in-memory, uninitialized, mismatched-schema, or ownerless database. It does not
+need the data key because it does not decrypt the old factors, but preserve
+and supply the original key and all original storage settings for normal
+startup.
+
+On successful exit, restart the original stopped app unchanged (for example
+`docker start "$APP"` with its original configuration, and ensure the flag is
+unset in that configuration). If the command fails, leave the original
+volume and protected backup intact and investigate privately before trying
+again. Sign in using your existing password, then immediately re-enroll MFA.
+Other users' factors and sessions remain unaffected.
 
 ## Reset a password / create an owner
 

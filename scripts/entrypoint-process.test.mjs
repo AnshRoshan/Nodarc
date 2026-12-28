@@ -57,7 +57,7 @@ function alive(pid) {
   }
 }
 
-async function fixture(t, { domain = true, backendExit = 23, proxyExit = 37, stubborn = "", earlyExit = "", port, upstream } = {}) {
+async function fixture(t, { domain = true, backendExit = 23, proxyExit = 37, stubborn = "", earlyExit = "", port, upstream, ownerReset } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "cortex-entrypoint-"));
   const logPath = join(dir, "children.jsonl");
   let child;
@@ -95,6 +95,7 @@ async function fixture(t, { domain = true, backendExit = 23, proxyExit = 37, stu
     FIXTURE_DIR: dir,
     ...(port !== undefined ? { PORT: port } : {}),
     ...(upstream !== undefined ? { CORTEX_UPSTREAM: upstream } : {}),
+    ...(ownerReset !== undefined ? { OWNER_2FA_RESET: ownerReset } : {}),
     FIXTURE_BACKEND_EXIT: String(backendExit),
     FIXTURE_PROXY_EXIT: String(proxyExit),
     FIXTURE_STUBBORN: stubborn,
@@ -147,6 +148,29 @@ test("no DOMAIN preserves direct exec, status and no implicit HTTPS cookie or pr
   assert.equal(started[0].pid, f.child.pid, "the shell must exec, not wrap, the backend");
   assert.equal(started[0].secure, null);
   await f.assertStopped(started);
+});
+
+test("explicit or malformed recovery flags never start Caddy, even with DOMAIN configured", { timeout: 15_000 }, async (t) => {
+  for (const ownerReset of ["1", "invalid"]) {
+    const f = await fixture(t, { ownerReset, earlyExit: "backend", backendExit: 19 });
+    const result = await f.done();
+    assert.equal(result.code, 19);
+    const started = (await f.events()).filter(e => e.event === "start");
+    assert.deepEqual(started.map(e => e.role), ["backend"]);
+    assert.equal(started[0].pid, f.child.pid);
+    assert.equal(started[0].secure, null);
+    await f.assertStopped(started);
+  }
+});
+
+test("empty and zero recovery flags preserve embedded HTTPS startup", { timeout: 15_000 }, async (t) => {
+  for (const ownerReset of ["", "0"]) {
+    const f = await fixture(t, { ownerReset });
+    const started = await f.ready();
+    f.child.kill("SIGTERM");
+    assert.equal((await f.done()).code, 143);
+    await f.assertStopped(started);
+  }
 });
 
 test("embedded proxy follows the backend listener and preserves an explicit upstream", { timeout: 20_000 }, async (t) => {

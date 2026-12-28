@@ -1729,19 +1729,6 @@ impl Database {
         Ok(())
     }
 
-    /// Clear TOTP for every root/owner account. Host-level break-glass on boot.
-    pub async fn clear_totp_for_roots(&self) -> Result<u64> {
-        let _restore = self.auth.restore.write().await;
-        self.auth.wipe();
-        let r = sqlx::query(
-            r#"UPDATE users SET totp_secret = NULL, totp_secret_cipher = NULL, totp_enabled = 0
-               WHERE role = 'root'"#,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(r.rows_affected())
-    }
-
     /// Create a session row from the raw cookie; persist only its digest.
     pub async fn create_session(&self, token: &str, user_id: i64, expires_at: i64) -> Result<()> {
         self.auth.wipe();

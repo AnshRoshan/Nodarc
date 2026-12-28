@@ -2,9 +2,12 @@
 # Single-container run: app + Caddy (auto-HTTPS) in one image.
 #   DOMAIN set   -> Caddy fronts the app with a Let's Encrypt cert on 80/443.
 #   DOMAIN unset -> just the app on 3030 (local / no-TLS).
+#   OWNER_2FA_RESET=1 -> offline maintenance only, no Caddy.
 set -e
 
-if [ -z "${DOMAIN:-}" ]; then
+# Explicit recovery and malformed nonzero flags use the server's own
+# validation/exit path before Caddy can listen. Empty/0 are inert.
+if [ -z "${DOMAIN:-}" ] || { [ -n "${OWNER_2FA_RESET:-}" ] && [ "$OWNER_2FA_RESET" != 0 ]; }; then
 	# Linux ignores default TERM/INT for a namespace's first process. Keep
 	# the server an ordinary child so docker stop need not fall back to KILL.
 	# With --init or another supervisor, the server can still be exec'd directly.
