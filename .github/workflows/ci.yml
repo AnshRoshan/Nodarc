@@ -9,13 +9,17 @@ on:
         description: Publish this reviewed main revision to GHCR after its isolated smoke test
         type: boolean
         default: false
+      prepare_package:
+        description: First-time GHCR package setup only (no public release or latest update)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   image:
-    if: github.event_name == 'push' || !inputs.publish
+    if: github.event_name == 'push' || (!inputs.publish && !inputs.prepare_package)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -28,16 +32,16 @@ jobs:
       - uses: ./.github/actions/build-smoke-image
 
   refuse-other-release-targets:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && (github.repository != 'AnshRoshan/Nodarc' || github.ref != 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish || inputs.prepare_package) && (github.repository != 'AnshRoshan/Nodarc' || github.ref != 'refs/heads/main' || (inputs.publish && inputs.prepare_package))
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - run: |
-          echo 'An image may be published only from the reviewed AnshRoshan/Nodarc main branch.' >&2
+          echo 'Choose only one package-writing option, from the reviewed AnshRoshan/Nodarc main branch.' >&2
           exit 1
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.prepare_package && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -66,4 +70,40 @@ jobs:
       - name: Publish the smoke-tested image and check anonymous access
         env:
           TESTED_IMAGE_ID: ${{ steps.tested.outputs.image-id }}
+          NODARC_PUBLISH: ${{ inputs.publish && 'true' || 'false' }}
+          NODARC_PREPARE_PACKAGE: ${{ inputs.prepare_package && 'true' || 'false' }}
         run: node scripts/publish-smoked-image.mjs
+
+  prepare-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.prepare_package && !inputs.publish && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: nodarc-publish-image-main
+      cancel-in-progress: false
+    steps:
+      - name: Require a fresh package setup request
+        if: github.run_attempt != '1'
+        run: |
+          echo 'Start a fresh main package setup workflow instead of re-running an old request.' >&2
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: tested
+        uses: ./.github/actions/build-smoke-image
+      - name: Log in to GHCR for explicit package setup only
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare the package without promoting latest or claiming public access
+        env:
+          TESTED_IMAGE_ID: ${{ steps.tested.outputs.image-id }}
+          NODARC_PUBLISH: ${{ inputs.publish && 'true' || 'false' }}
+          NODARC_PREPARE_PACKAGE: ${{ inputs.prepare_package && 'true' || 'false' }}
+        run: node scripts/publish-smoked-image.mjs --prepare-package

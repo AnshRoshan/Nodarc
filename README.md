@@ -108,9 +108,10 @@ first. Choose **one** image source below; both use the same run command.
 
 **Published image (when available; no checkout or build).** In the source repository,
 open **Actions → build-image** and select a **manually published release** for the
-revision you want. Ordinary
-green builds validate the image but do not publish it. Use this route only if
-the release summary reports a publicly readable image. Copy the full
+revision you want. Ordinary green builds validate the image but do not
+publish it. First-time package preparation is not a public release either
+(see the [publisher guide](DEPLOY.md#validate-or-publish-a-container-image)).
+Use this route only if the release summary reports a publicly readable image. Copy the full
 `ghcr.io/anshroshan/nodarc@sha256:…` reference, not the moving `latest` tag:
 
 ```bash

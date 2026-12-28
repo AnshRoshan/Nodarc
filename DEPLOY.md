@@ -227,26 +227,46 @@ A push to `main` builds the Linux/amd64 image and boots it twice with fresh
 databases. It checks the signed-out page through Caddy and in direct HTTP
 mode, then verifies each container's TERM exit status.
 It does **not** log in to GHCR or publish a package. The same check can run
-manually under **Actions → build-image → Run workflow**, with **Publish**
-unchecked. A successful check does not mean that revision can be pulled.
+manually under **Actions → build-image → Run workflow**, with both
+`publish` and `prepare_package` unchecked. A successful check does not mean
+that revision can be pulled.
 
-For a release, first check that the reviewed revision passed **test** and
-**CodeQL**. From **build-image → Run workflow**, select `main` and check the
-publish option. That job builds and smokes once, then pushes the same local
-image ID under a full-commit tag. It verifies the registry manifest by its
-exact digest with anonymous pull access before promoting `latest`. Install
-by the digest in the successful release summary, not by a moving tag. This
-check does not download the published layers or deploy a production instance.
-To retry publication, start a **fresh dispatch**; re-running an old job could
-otherwise move the latest tag back to an earlier revision.
+First check that the reviewed revision passed **test** and **CodeQL**.
+If the GHCR package does not exist yet or needs first-time visibility setup:
+
+1. From **build-image → Run workflow**, select `main`, check
+   `prepare_package` only, and leave `publish` unchecked. This builds and
+   smokes the image and pushes its full-commit revision tag to create or
+   prepare the package. The summary reports the observed manifest digest;
+   it does **not** verify public access or update `latest`.
+2. As the package owner, open **Packages → nodarc → Package settings** and
+   confirm the package visibility is **Public** (change it to Public if
+   necessary for the intended public release). The workflow does not change
+   package visibility.
+3. Start a **fresh** `main` dispatch with `publish` checked and
+   `prepare_package` unchecked. Do not enable both options.
+
+When the package is already public, use step 3 directly. Publication builds
+and smokes its own image, then pushes the exact tested local image ID under
+a full-commit revision tag. This tag is mutable; only a content digest is
+immutable. The package-setup and later release builds may have different
+digests. Publication verifies its own registry manifest by exact digest
+with anonymous pull access before promoting `latest`. Install by the
+digest in the successful **publication** summary, never the package-setup
+digest or a moving tag. This check does not download the published layers
+or deploy a production instance.
+
+To retry setup or publication, start a **fresh dispatch**. Re-running an
+old job could otherwise move a tag back to an earlier revision.
 
 If login succeeds but the push reports `permission_denied: write_package`,
 the package owner must grant the repository **Write** under the existing
 package's **Package settings → Manage Actions access** (or equivalent
 inherited access). For anonymous installation, the package must also be
 public. See [GitHub's package access documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
-The workflow uses the built-in GitHub token and does not change those
-settings. Until that release succeeds, use the source or offline route.
+Both package-writing jobs use only the built-in GitHub token and do not
+change those settings. Until the public release succeeds, use the source or
+offline route.
 
 ### Verify public image installation after publishing
 
