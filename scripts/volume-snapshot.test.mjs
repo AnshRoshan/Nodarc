@@ -299,8 +299,8 @@ test("a direct rootless socket is pinned; explicit context wins over a conflicti
   for (const [path, content] of Object.entries(files)) assert.equal(await readFile(join(target, path), "utf8"), content);
 });
 
-test("a writer observed after the tar step prevents publication even if the archive is valid", posixOnly, async (t) => {
-  const { destination, run, calls } = await fixture(t);
+test("a writer observed after tar leaves a valid but unpublished archive that restore must refuse", posixOnly, async (t) => {
+  const { destination, target, run, calls, rawCalls } = await fixture(t);
   const result = run("restarted", "backup-container", "cortex", destination);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /during the snapshot/u);
@@ -310,6 +310,21 @@ test("a writer observed after the tar step prevents publication even if the arch
   const invocations = await calls();
   assert.equal(invocations.filter(a => a[0] === "run").length, 1);
   assert.equal(invocations.filter(a => a[0] === "ps").length, 2);
+
+  // A successful tar/gzip check is not proof that the source remained
+  // quiescent. This is a real, structurally valid synthetic archive, but the
+  // backup rejected it and never published the final name.
+  const partial = join(destination, subdir, "data.tar.gz.part");
+  assert.equal(spawnSync("gzip", ["-t", partial]).status, 0);
+  assert.equal(spawnSync("tar", ["-tzf", partial]).status, 0);
+  const before = await rawCalls();
+  const restore = run("normal", "restore-new", partial);
+  assert.notEqual(restore.status, 0, "an unpublished partial must never be restored by this helper");
+  assert.match(restore.stderr, /unpublished.*partial/i);
+  assert.equal(restore.stdout, "");
+  // Refuse even before selecting a daemon or allocating an empty volume.
+  assert.deepEqual(await rawCalls(), before);
+  assert.deepEqual(await readdir(target), []);
 });
 
 
