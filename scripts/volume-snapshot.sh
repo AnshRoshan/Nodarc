@@ -77,11 +77,26 @@ case "${1:-}" in
     [ "$#" -eq 3 ] || usage
     if [ "$1" = backup-container ]; then
       valid_volume "$2" || fail 'Specify the exact existing container name or ID.'
-      # Retrieve only three fields from one inspect response. Never dump the
-      # environment, bind paths, labels or owner credentials.
-      info=$(docker container inspect --format '{{.State.Status}} {{.Image}} {{if eq (len .Mounts) 1}}{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/data")}}{{.Name}}{{end}}{{end}}{{end}}' "$2")
+      # One inspect result binds the app status, storage configuration, image
+      # and mount to the same container. Compute the layout verdict inside
+      # Docker's formatter: never output env entries, paths, or credentials.
+      # The image supplies SQLITE_URI; the server fallback is relative to /app.
+      info=$(docker container inspect --format '
+        {{- $db := false -}}{{- $ok := true -}}
+        {{- range .Config.Env -}}
+          {{- $name := index (split . "=") 0 -}}
+          {{- if eq $name "SQLITE_URI" -}}
+            {{- if eq . "SQLITE_URI=sqlite:///data/authpad.db" -}}{{- $db = true -}}{{- else -}}{{- $ok = false -}}{{- end -}}
+          {{- else if eq $name "BLOB_DIR" -}}
+            {{- if not (or (eq . "BLOB_DIR=/data/blobs") (eq . "BLOB_DIR=")) -}}{{- $ok = false -}}{{- end -}}
+          {{- else if eq $name "CORTEX_ORG_DIR" -}}
+            {{- if ne . "CORTEX_ORG_DIR=/data/orgs" -}}{{- $ok = false -}}{{- end -}}
+          {{- end -}}
+        {{- end -}}
+        {{.State.Status}} {{if and $db $ok}}default{{else}}custom{{end}} {{.Image}} {{if eq (len .Mounts) 1}}{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/data")}}{{.Name}}{{end}}{{end}}{{end}}' "$2")
       case "$info" in
-        "exited "*) info=${info#exited };;
+        "exited default "*) info=${info#exited default };;
+        "exited "*) fail 'Container storage settings are unknown or non-default. Back up the actual control database, tenant databases and objects together; inspect the deployment configuration privately.';;
         *) fail 'Stop the Nodarc app container before using backup-container.';;
       esac
       image=${info%% *}

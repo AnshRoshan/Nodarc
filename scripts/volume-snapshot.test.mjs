@@ -39,7 +39,8 @@ if (args[0] === "container" && args[1] === "inspect") {
   const status = mode === "live-container" ? "running" : "exited";
   const image = mode === "invalid-image" ? "cortex:moving" : pinned;
   const volume = mode === "custom-mounts" ? "" : "existing-volume";
-  console.log(status + " " + image + " " + volume); process.exit(0);
+  const layout = mode === "custom-layout" ? "custom" : "default";
+  console.log([status, layout, image, volume].join(" ")); process.exit(0);
 }
 if (args[0] === "volume" && args[1] === "inspect") process.exit(mode === "missing" ? 1 : 0);
 if (args[0] === "image" && args[1] === "inspect") process.exit(mode === "missing-image" ? 1 : 0);
@@ -179,13 +180,13 @@ test("image-only backup discovers the stopped app and uses the exact local image
   const template = invocations.find(a => a[0] === "container")[3];
   assert.ok(template.includes('.State.Status') && template.includes('eq (len .Mounts) 1') &&
     template.includes('eq .Type "volume"') && template.includes('eq .Destination "/data"'));
-  assert.doesNotMatch(template, /Env|Labels|\.Source/u);
+  assert.doesNotMatch(template, /json|Labels|\.Source/u);
   assert.ok(invocations.every(a => !a.includes("nodarc:local") && !["stop", "start", "pull", "tag"].includes(a[0])));
 });
 
 test("container backup rejects unsafe or unavailable sources without touching data", posixOnly, async (t) => {
   const { destination, run, calls } = await fixture(t);
-  for (const mode of ["live-container", "custom-mounts", "invalid-image", "missing-container", "missing-image", "running"]) {
+  for (const mode of ["live-container", "custom-layout", "custom-mounts", "invalid-image", "missing-container", "missing-image", "running"]) {
     const result = run(mode, "backup-container", "cortex", destination);
     assert.notEqual(result.status, 0, mode);
     assert.equal(result.stdout, "");
@@ -305,4 +306,49 @@ test("runtime image carries only the backup script and the runbook executes the 
   const deploy = await readFile(new URL("../DEPLOY.md", import.meta.url), "utf8");
   assert.match(deploy, /runs on the Docker host/);
   assert.match(deploy, /docker cp nodarc:\/usr\/local\/share\/nodarc\/volume-snapshot\.sh \.\/volume-snapshot\.sh &&/);
+});
+
+// Evaluate the exact template captured at the public shell entry point, not a
+// JavaScript reimplementation. Docker's template "split" maps to strings.Split.
+// Docker itself is not required; the input is synthetic container metadata.
+test("stopped-container formatter redacts settings and rejects non-default application storage", posixOnly, async t => {
+  const compiler = spawnSync("go", ["version"], { encoding: "utf8" });
+  if (compiler.status !== 0 || !compiler.stdout?.startsWith("go version go")) {
+    t.skip("Go compiler unavailable"); return;
+  }
+  const { destination, run, calls } = await fixture(t);
+  const result = run("normal", "backup-container", "cortex", destination);
+  assert.equal(result.status, 0, result.stderr);
+  const format = (await calls()).find(args => args[0] === "container")[3];
+  const dir = await mkdtemp(join(tmpdir(), "nodarc-inspect-format-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, "main.go");
+  await writeFile(source, `package main
+import ("encoding/json"; "os"; "strings"; "text/template")
+func main() {
+ var data map[string]interface{}
+ if err := json.NewDecoder(os.Stdin).Decode(&data); err != nil { panic(err) }
+ t := template.Must(template.New("inspect").Option("missingkey=error").Funcs(template.FuncMap{"split": strings.Split}).Parse(os.Args[1]))
+ if err := t.Execute(os.Stdout,data); err != nil { panic(err) }
+}`);
+  const binary = join(dir, "inspect");
+  const build = spawnSync("go", ["build", "-p", "2", "-o", binary, source], {
+    env: { ...process.env, GOENV: "off", GOWORK: "off", GO111MODULE: "off", GOPROXY: "off", GOTOOLCHAIN: "local" }, encoding: "utf8",
+  });
+  assert.equal(build.status, 0, build.stderr);
+  const db = "SQLITE_URI=sqlite:///data/authpad.db", secret = "synthetic-never-log=private";
+  for (const [env, expected] of [
+    [[db], "default"], [[db, "BLOB_DIR=/data/blobs", "CORTEX_ORG_DIR=/data/orgs"], "default"],
+    [[db, "BLOB_DIR="], "default"], [[], "custom"], [["SQLITE_URI="], "custom"],
+    [["SQLITE_URI=sqlite::memory:"], "custom"], [[db, "SQLITE_URI=sqlite:///different"], "custom"],
+    [[db, "BLOB_DIR=/storage/" + secret], "custom"], [[db, "CORTEX_ORG_DIR=relative"], "custom"],
+    [[db, "CORTEX_ORG_DIR="], "custom"], [[db, "BLOB_DIR=/data/blobs/../other"], "custom"],
+  ]) {
+    const data = { Config: { Env: [...env, "ADMIN_PASSWORD=" + secret] }, State: { Status: "exited" },
+      Image: "pinned", Mounts: [{ Type: "volume", Destination: "/data", Name: "volume" }] };
+    const verdict = spawnSync(binary, [format], { input: JSON.stringify(data), encoding: "utf8" });
+    assert.equal(verdict.status, 0, verdict.stderr);
+    assert.equal(verdict.stdout, "exited " + expected + " pinned volume");
+    assert.equal(verdict.stderr, "");
+  }
 });

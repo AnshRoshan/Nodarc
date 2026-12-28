@@ -637,7 +637,20 @@ mkdir -p "$HOME/nodarc-backups" &&
 The helper **never stops or starts containers**. It accepts an exited app with
 exactly one volume mounted at `/data`, refuses bind mounts or any additional
 mounts, and checks for other running containers using that volume before and
-after archiving. If a writer is observed, no final archive is reported. These
+after archiving. `backup-container` also checks the container's configured
+storage layout without printing environment values. It requires the image's
+default `SQLITE_URI=sqlite:///data/authpad.db`, and the default blob and tenant
+directories (unset or `/data/blobs` and `/data/orgs`, respectively; an
+empty `BLOB_DIR` also uses the default). It deliberately refuses other
+spellings, even paths under `/data` or an override for a disabled feature.
+A valid-looking old database on the volume does not prove that the app uses it.
+If refused, **do not change the production configuration to pass the check**:
+identify the actual control DB, tenant DBs, objects, keys and any external
+storage privately, stop all writers, capture them together and rehearse an
+isolated restore. Explicit-volume mode cannot inspect an app's settings.
+This check does not establish that the contents are complete or decryptable.
+
+If a writer is observed, no final archive is reported. These
 checks are not locks and cannot detect every transient writer: keep all writers
 stopped yourself. The default layout also requires a nonempty control database
 and an ordinary, syntactically valid `authpad.db.key` sidecar. This prevents
