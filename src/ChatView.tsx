@@ -74,6 +74,7 @@ import { useConversationTools } from "./useConversationTools";
 import { createChatReplySender } from "./chatReplyClient";
 import { replyParentId } from "./chatReplySender";
 import { ChatTarget } from "./ChatChannels";
+import { makeChatMentionPlugin } from "./chatMentionRender";
 import { mentionAt, mentionChoices, replaceMention } from "./chatMentionComposer";
 import type { MentionQuery } from "./chatMentionComposer";
 import { chatAccessLost, chatSessionKey, createChatReadFence } from "./chatSessionScope";
@@ -213,64 +214,6 @@ function hueOf(s: string) {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
   return h;
-}
-
-function escapeRegex(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// A rehype plugin that finds known @mentions in the rendered text and wraps them
-// in <span class="mention"> (or "mention mention-me" when they name the viewer),
-// so they can be coloured. Matching is against the real member list — names can
-// contain spaces, so we can't detect mentions with a generic regex.
-function makeMentionPlugin(tokens: string[], mine: Set<string>) {
-  if (tokens.length === 0) return null;
-  const re = new RegExp(
-    "@(" + tokens.map(escapeRegex).join("|") + ")\\b",
-    "gi",
-  );
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const split = (value: string): any[] => {
-    const out: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
-    let last = 0;
-    let m: RegExpExecArray | null;
-    re.lastIndex = 0;
-    while ((m = re.exec(value))) {
-      if (m.index > last)
-        out.push({ type: "text", value: value.slice(last, m.index) });
-      const isMe = mine.has(m[1].toLowerCase());
-      out.push({
-        type: "element",
-        tagName: "span",
-        properties: {
-          className: isMe ? ["mention", "mention-me"] : ["mention"],
-        },
-        children: [{ type: "text", value: m[0] }],
-      });
-      last = m.index + m[0].length;
-    }
-    if (last < value.length)
-      out.push({ type: "text", value: value.slice(last) });
-    return out;
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const walk = (node: any) => {
-    if (!Array.isArray(node.children)) return;
-    const next: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
-    for (const c of node.children) {
-      if (c.type === "text" && c.value.includes("@")) {
-        next.push(...split(c.value));
-      } else {
-        // Don't rewrite inside code spans, code blocks or links.
-        if (!(c.tagName === "code" || c.tagName === "pre" || c.tagName === "a"))
-          walk(c);
-        next.push(c);
-      }
-    }
-    node.children = next;
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return () => (tree: any) => walk(tree);
 }
 
 // Hover emoji picker. Box buttons (not MenuItem) render the emoji row reliably.
@@ -1641,30 +1584,11 @@ function ChatSession({
     }
   }
 
-  // Does this message @-mention me? Highlights incoming messages that call me out.
-  const emailLocal = me.email.split("@")[0];
-  const mentionsMe = (body: string) =>
-    (!!me.name && body.includes(`@${me.name}`)) ||
-    body.includes(`@${emailLocal}`);
-
-  // Colour every known @mention in message bodies (and flag ones that name me).
-  const mentionPlugin = useMemo(() => {
-    const names = [
-      ...members.map((m) => m.name).filter(Boolean),
-      ...members.map((m) => m.email.split("@")[0]),
-      me.name,
-      emailLocal,
-    ].filter(Boolean) as string[];
-    const tokens = Array.from(new Set(names)).sort(
-      (a, b) => b.length - a.length,
-    ); // longest first
-    const mine = new Set(
-      [me.name, emailLocal]
-        .filter(Boolean)
-        .map((s) => (s as string).toLowerCase()),
-    );
-    return makeMentionPlugin(tokens, mine);
-  }, [members, me.name, emailLocal]);
+  // Derive personal emphasis from rendered message text, not raw Markdown.
+  const mentionPlugin = useMemo(
+    () => makeChatMentionPlugin(members, me.email, me.name),
+    [members, me.name, me.email],
+  );
   const rehypePlugins = mentionPlugin
     ? [chatRepositoryReferences, mentionPlugin]
     : [chatRepositoryReferences];
@@ -1892,7 +1816,6 @@ function ChatSession({
                 const parentId = replyParentId(m);
                 const mine = m.email === me.email;
                 const label = m.author || m.email;
-                const callsMe = !mine && mentionsMe(m.body);
                 const prev = messages[i - 1];
                 const newDay = !prev || !sameDay(prev.created_at, m.created_at);
                 // Group consecutive messages from the same author (within 5 min, same
@@ -1997,8 +1920,6 @@ function ChatSession({
                         borderRadius="12px"
                         overflow="hidden"
                         boxShadow="0 1px 1px rgba(0,0,0,0.14)"
-                        border={callsMe ? "1px solid" : undefined}
-                        borderColor={callsMe ? "brand.400" : undefined}
                       >
                         <MediaImage src={att.url} name={att.name} />
                       </Box>
@@ -2013,23 +1934,18 @@ function ChatSession({
                                 background:
                                   "linear-gradient(135deg, #6b5bff 0%, #5b4bd6 100%)",
                               }
-                            : undefined
+                            : {
+                                "&:has(.mention-me)": {
+                                  borderColor: "brand.400",
+                                  boxShadow: "0 0 0 1px var(--chakra-colors-brand-400)",
+                                },
+                              }
                         }
                         bg={mine ? undefined : "chat.incoming"}
                         color={mine ? "white" : "chat.incomingText"}
                         border="1px solid"
-                        borderColor={
-                          callsMe
-                            ? "brand.400"
-                            : mine
-                              ? "transparent"
-                              : "chat.incomingBorder"
-                        }
-                        boxShadow={
-                          callsMe
-                            ? "0 0 0 1px var(--chakra-colors-brand-400)"
-                            : "0 1px 1px rgba(0,0,0,0.14)"
-                        }
+                        borderColor={mine ? "transparent" : "chat.incomingBorder"}
+                        boxShadow="0 1px 1px rgba(0,0,0,0.14)"
                         borderRadius="12px"
                         borderTopLeftRadius={mine ? "12px" : "4px"}
                         borderTopRightRadius={mine ? "4px" : "12px"}
