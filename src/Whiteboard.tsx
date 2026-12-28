@@ -182,6 +182,7 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
   const [scene, setScene] = useState<BoardScene | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [saveUnconfirmed, setSaveUnconfirmed] = useState(false);
   const pending = useRef<BoardScene | null>(null);
   const inFlight = useRef<BoardScene | null>(null);
   const flushing = useRef(false);
@@ -305,11 +306,15 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
       if (access.signal.aborted) return;
       lastServerRevision.current = savedRevision;
       if (pending.current) scheduleFlush();
+      else if (mounted.current) setSaveUnconfirmed(false);
     } catch (error) {
       if (deny(error) || access.signal.aborted) return;
       // A newer pending scene includes the failed scene's local changes.
       if (!pending.current) pending.current = payload;
-      if (mounted.current) scheduleFlush(3000);
+      if (mounted.current) {
+        setSaveUnconfirmed(true);
+        scheduleFlush(3000);
+      }
     } finally {
       inFlight.current = null;
       flushing.current = false;
@@ -496,7 +501,7 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
     );
   }
 
-  return (
+  const canvas = (
     <Box flex={1} minH={0} minW={0} position="relative" overflow="hidden">
       <Suspense
         fallback={
@@ -539,5 +544,24 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
         )}
       </Suspense>
     </Box>
+  );
+
+  // Keep a stable live region. Repeated retries must not announce again or
+  // steal focus from the canvas.
+  return (
+    <>
+      <Text
+        role="status"
+        aria-atomic="true"
+        flexShrink={0}
+        fontSize="sm"
+        color="ink.muted"
+        px={saveUnconfirmed ? 3 : 0}
+        py={saveUnconfirmed ? 1 : 0}
+      >
+        {saveUnconfirmed ? "Save not confirmed. Keep this board open while Nodarc retries." : null}
+      </Text>
+      {canvas}
+    </>
   );
 }
