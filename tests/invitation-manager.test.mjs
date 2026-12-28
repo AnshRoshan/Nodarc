@@ -21,7 +21,7 @@ function fixture(t) {
       assert.equal(action.org_id, scope.orgId);
       assert.ok(!signal.aborted);
       calls.push(action);
-      if (next) { const fn = next; next = undefined; return fn(action, signal); }
+      if (next && (!next.action || action.action === next.action)) { const { fn } = next; next = undefined; return fn(action, signal); }
       if (action.action === "list") return { invitations: rows };
       if (action.action === "issue") { rows = [row]; return { invitation: row, token }; }
       if (action.action === "revoke") { rows = []; return { ok: true }; }
@@ -30,7 +30,7 @@ function fixture(t) {
   t.after(() => c.dispose());
   return { c, calls, copies, views, write: async value => { copies.push(await value); },
     changeRows: value => { rows = value; }, deny: () => { permitted = false; },
-    leave: () => { live = false; c.dispose(); }, next: fn => { next = fn; } };
+    leave: () => { live = false; c.dispose(); }, next: (fn, action) => { next = { fn, action }; } };
 }
 
 test("new link requires current refreshed scope and explicit normalized username / secure origin; private copy only", async t => {
@@ -43,7 +43,7 @@ test("new link requires current refreshed scope and explicit normalized username
   await f.c.issue("new-member", "http://fixture.invalid", "create-link");
   assert.equal(f.calls.length, 1);
   await f.c.issue(" New-Member ", origin, "create-link");
-  assert.deepEqual(f.calls[1], { action: "issue", org_id: 2, username: "new-member" });
+  assert.deepEqual(f.calls[2], { action: "issue", org_id: 2, username: "new-member" });
   assert.deepEqual(f.c.current.share, row);
   assert.doesNotMatch(JSON.stringify(f.c.current), new RegExp(token));
   assert.doesNotMatch(JSON.stringify(f.views), new RegExp(token));
@@ -56,7 +56,7 @@ test("new link requires current refreshed scope and explicit normalized username
   assert.equal(f.c.current.share, undefined);
   await f.c.copy(origin, f.write, "copy-privately");
   assert.equal(f.copies.length, 1);
-  assert.deepEqual(f.calls.map(a => a.action), ["list", "issue", "list"]);
+  assert.deepEqual(f.calls.map(a => a.action), ["list", "list", "issue", "list"]);
 });
 
 test("pending metadata never restores a token; confirmed revoke scoped and discards matching capability", async t => {
@@ -87,7 +87,7 @@ test("late issue reply after actor or organization departure never exposes or co
   const f = fixture(t); await f.c.refresh();
   let complete, observed;
   const waiting = new Promise(r => { observed = r; });
-  f.next((_action, signal) => new Promise(r => { complete = r; signal.addEventListener("abort", () => {}); observed(); }));
+  f.next((_action, signal) => new Promise(r => { complete = r; signal.addEventListener("abort", () => {}); observed(); }), "issue");
   const op = f.c.issue(row.username, origin, "create-link"); await waiting;
   f.leave(); complete({ invitation: row, token }); await op;
   assert.equal(f.c.current.phase, "closed");
@@ -97,11 +97,12 @@ test("late issue reply after actor or organization departure never exposes or co
 
 test("after uncertain mutation, no auto retry and no second mutation until explicit list recovery", async t => {
   const f = fixture(t); await f.c.refresh();
-  f.next(() => { throw new Error("server did not confirm"); });
+  f.next(() => { throw new Error("server did not confirm"); }, "issue");
   await f.c.issue(row.username, origin, "create-link");
   assert.equal(f.c.current.phase, "error");
+  assert.match(f.c.current.message, /The change was not confirmed/);
   await f.c.issue(row.username, origin, "create-link");
-  assert.deepEqual(f.calls.map(a => a.action), ["list", "issue"]);
+  assert.deepEqual(f.calls.map(a => a.action), ["list", "list", "issue"]);
   await f.c.refresh(); assert.equal(f.c.current.phase, "ready");
 });
 
@@ -121,7 +122,7 @@ test("strict response admission: invalid token, wrong username or metadata, and 
     { invitation: { ...row, extra: "secret" }, token }, { invitation: row, token: token.toUpperCase() },
   ]) {
     await f.c.refresh();
-    f.next(() => result);
+    f.next(() => result, "issue");
     await f.c.issue(row.username, origin, "create-link");
     assert.equal(f.c.current.phase, "error");
     assert.equal(f.c.current.share, undefined);
@@ -241,4 +242,46 @@ test("unsupported promised ClipboardItem may fall back before any native write, 
   await b.c.copy(origin,invitationClipboardWriter(clipboard,SupportedItem),"copy-privately");
   assert.equal(native,1); assert.equal(copied.length,1);
   assert.deepEqual(b.c.current.share,row,"user may deliberately retry after a denied platform write");
+});
+
+test("known pending username prevents duplicate creation, including normalized casing", async t => {
+  const f=fixture(t); f.changeRows([row]); await f.c.refresh();
+  await f.c.issue(" New-Member ",origin,"create-link");
+  assert.deepEqual(f.calls.map(a=>a.action),["list"]);
+  assert.deepEqual(f.c.current.rows,[row]);
+  assert.match(f.c.current.message,/already pending/);
+  assert.equal(f.c.current.share,undefined);
+  // A deliberate revoke followed by a deliberate creation remains possible.
+  await f.c.revoke(row.id,"confirm-revoke"); await f.c.issue(row.username,origin,"create-link");
+  assert.deepEqual(f.calls.map(a=>a.action),["list","revoke","list","issue"]);
+});
+
+test("another manager's newly pending invitation is detected just before issuing", async t => {
+  const f=fixture(t); await f.c.refresh(); f.changeRows([row]);
+  await f.c.issue("NEW-MEMBER",origin,"create-link");
+  assert.deepEqual(f.calls.map(a=>a.action),["list","list"]);
+  assert.deepEqual(f.c.current.rows,[row]); assert.equal(f.c.current.share,undefined);
+  assert.match(f.c.current.message,/already pending/);
+});
+
+test("failed or departed invitation preflight never dispatches an issue", async t => {
+  const f=fixture(t); await f.c.refresh();
+  f.next(()=>{throw Error("preflight unavailable")}, "list");
+  await f.c.issue(row.username,origin,"create-link");
+  assert.equal(f.c.current.phase,"error");
+  assert.match(f.c.current.message,/No invitation change was sent/);
+  assert.deepEqual(f.calls.map(a=>a.action),["list","list"]);
+  const lost=fixture(t); await lost.c.refresh();
+  lost.next(()=>{lost.deny();return{invitations:[]}}, "list");
+  await lost.c.issue(row.username,origin,"create-link");
+  assert.equal(lost.c.current.phase,"denied");
+  assert.deepEqual(lost.calls.map(a=>a.action),["list","list"]);
+  const gone=fixture(t); await gone.c.refresh();
+  let resolve, observed;
+  const entered=new Promise(r=>{observed=r});
+  gone.next(()=>new Promise(r=>{resolve=r;observed()}),"list");
+  const pending=gone.c.issue(row.username,origin,"create-link");
+  await entered;gone.leave();resolve({invitations:[]});await pending;
+  assert.equal(gone.c.current.phase,"closed");
+  assert.deepEqual(gone.calls.map(a=>a.action),["list","list"]);
 });

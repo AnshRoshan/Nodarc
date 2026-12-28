@@ -188,19 +188,21 @@ export class InvitationManager {
   private async verified() {
     if (!this.active() || !await this.transport.verify(this.scope, this.abort.signal) || !this.active()) throw new ScopeLost();
   }
-  private async run(operation: () => Promise<void>, mutation = false, begin?: () => void) {
+  private async run(operation: (markSent: () => void) => Promise<void>, mutation = false, begin?: () => void) {
     if (!this.active() || this.busy) return;
     this.busy = true;
     this.publish("busy");
+    let sent = false;
     try {
       begin?.();
       await this.verified();
-      await operation();
+      await operation(() => { sent = true; });
     } catch (e) {
       this.clear();
       if (this.active()) this.publish(e instanceof ScopeLost ? "denied" : "error", [],
         e instanceof ScopeLost ? "Invitation access or this request was refused. Check the organization, permissions, or member seat limit, then refresh." :
-          mutation ? "The change was not confirmed. Refresh pending invitations before trying again." : "Invitation list unavailable. Refresh to try again.");
+          sent ? "The change was not confirmed. Refresh pending invitations before trying again." :
+            mutation ? "No invitation change was sent. Refresh pending invitations before trying again." : "Invitation list unavailable. Refresh to try again.");
     } finally { this.busy = false; }
   }
   private async list() {
@@ -214,7 +216,20 @@ export class InvitationManager {
     const username = normalizeInviteUsername(raw);
     if (!username || intent !== "create-link" || !canShareInvitations(origin) ||
         this.view.phase !== "ready" || capabilities.get(this)) return;
-    return this.run(async () => {
+    const pendingMessage = "An invitation for this username is already pending. Refresh to check its status, or explicitly revoke it before creating a new link.";
+    if (this.view.rows.some(row => row.username === username)) {
+      this.publish("ready", this.view.rows, pendingMessage);
+      return;
+    }
+    return this.run(async markSent => {
+      // A previous refresh is not authority to issue: another manager may
+      // already have created a pending link. Check the admitted current list.
+      const rows = await this.list();
+      if (rows.some(row => row.username === username)) {
+        this.publish("ready", rows, pendingMessage);
+        return;
+      }
+      markSent();
       const value = await this.transport.request({ action: "issue", org_id: this.scope.orgId, username }, this.abort.signal);
       if (!record(value) || Object.keys(value).length !== 2 || !hex(value.token)) throw new Error("Invalid invitation");
       const row = parseRow(value.invitation);
@@ -227,13 +242,14 @@ export class InvitationManager {
         this.clear();
         this.publish(this.view.phase, this.view.rows);
       }, ms);
-      const rows = this.view.rows.filter(i => i.id !== row.id && i.username !== row.username);
-      this.publish("ready", [row, ...rows], "Created. Copy the private link now or discard it.");
+      const remaining = rows.filter(i => i.id !== row.id && i.username !== row.username);
+      this.publish("ready", [row, ...remaining], "Created. Copy the private link now or discard it.");
     }, true);
   }
   revoke(id: string, intent: "confirm-revoke") {
     if (intent !== "confirm-revoke" || !hex(id) || this.view.phase !== "ready" || !this.view.rows.some(r => r.id === id)) return;
-    return this.run(async () => {
+    return this.run(async markSent => {
+      markSent();
       const result = await this.transport.request({ action: "revoke", org_id: this.scope.orgId, id }, this.abort.signal);
       if (!record(result) || result.ok !== true || Object.keys(result).length !== 1) throw new Error("Unconfirmed revocation");
       await this.verified();
