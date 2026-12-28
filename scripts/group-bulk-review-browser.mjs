@@ -42,6 +42,7 @@ try {
       if (url.pathname === "/api/me") return route.fulfill({ json: actor });
       if (url.pathname === "/api/org") return route.fulfill({ json: { org: { id: 5 }, groups: [group], members: people, workspaces: [], isOwner: false } });
       if (url.pathname === "/api/groups/7") return route.fulfill({ json: { group, member_ids: enrolled, workspaces: [] } });
+      if (url.pathname === "/api/groups/7/purpose") return route.fulfill({ json: { group_id: 7, org_id: 5, scope: "group", purpose: "", can_manage: true } });
       if (url.pathname === "/api/groups/7/audience") return route.fulfill({ status: 503 });
     }
     if (url.pathname === "/api/groups/7/members" && req.method() === "POST") {

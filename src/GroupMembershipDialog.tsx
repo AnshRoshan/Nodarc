@@ -3,11 +3,12 @@ import {
   AlertDialogHeader, AlertDialogOverlay, Box, Button, Center, Checkbox, Flex,
   HStack, Icon, Input, Spinner, Text, VStack,
 } from "@chakra-ui/react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { VscAccount, VscSearch } from "react-icons/vsc";
 import type { Group, GroupDetail } from "./api";
 import { watchMembershipVisibility } from "./groupMembershipVisibility";
 import GroupAudiencePanel from "./GroupAudiencePanel";
+import GroupPurposePanel from "./GroupPurposePanel";
 import { GroupInvitationsPanel } from "./GroupInvitationsPanel";
 import {
   changeMembership, eligible, isBulkEnrollment, membershipAccountLabel, selectableEnrollmentIds, MembershipAction, MembershipScope,
@@ -36,7 +37,13 @@ export default function GroupMembershipDialog({
   const [visibleVisit, setVisibleVisit] = useState<number | null>(null);
   const [snapshot, setSnapshot] = useState<MembershipSnapshot | null>(null);
   const [loading, setLoading] = useState(groupScope === "group");
-  const [busy, setBusy] = useState(false);
+  const [membershipBusy, setBusy] = useState(false);
+  const purposeLock = useRef(false);
+  const [purposeSaving, setPurposeSavingState] = useState(false);
+  const setPurposeSaving = useCallback((saving: boolean) => {
+    purposeLock.current = saving; setPurposeSavingState(saving);
+  }, []);
+  const busy = membershipBusy || purposeSaving;
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [action, setAction] = useState<MembershipAction | null>(null);
@@ -51,19 +58,21 @@ export default function GroupMembershipDialog({
   useLayoutEffect(() => {
     let generation = 0;
     let interrupted = false;
+    let purposeInterrupted = false;
     const stop = watchMembershipVisibility(document, window, controller => {
       live.current = controller;
       setVisibleVisit(++generation);
       if (interrupted) setNotice("A membership change may have completed. Check the current members before taking another action.");
-      interrupted = false;
+      else if (purposeInterrupted) setNotice("A purpose change may have completed. Review the current group purpose.");
+      interrupted = false; purposeInterrupted = false;
       if (groupScope === "group") void refresh(controller, generation > 1);
     }, () => {
       // The old confirmation and roster cannot be reused after a hidden
       // visit. A submitted write may already have reached the server.
-      interrupted = locked.current;
+      interrupted = locked.current; purposeInterrupted = purposeLock.current;
       live.current = null;
       locked.current = false;
-      setVisibleVisit(null); setBusy(false); setSnapshot(null);
+      setVisibleVisit(null); setBusy(false); setPurposeSaving(false); setSnapshot(null);
       setAction(null); setNotice(""); setQuery(""); endSelection();
     });
     return () => { stop(); live.current = null; };
@@ -100,7 +109,7 @@ export default function GroupMembershipDialog({
 
   async function submit() {
     const controller = live.current;
-    if (!controller || !snapshot || !action || locked.current || !eligible(snapshot, action)) return;
+    if (!controller || !snapshot || !action || locked.current || purposeLock.current || !eligible(snapshot, action)) return;
     locked.current = true;
     setBusy(true);
     setNotice("");
@@ -152,7 +161,7 @@ export default function GroupMembershipDialog({
   if (visibleVisit == null) return null;
 
   return (
-    <AlertDialog key={visibleVisit} isOpen leastDestructiveRef={closeRef} onClose={() => { if (!locked.current) onClose(); }}
+    <AlertDialog key={visibleVisit} isOpen leastDestructiveRef={closeRef} onClose={() => { if (!locked.current && !purposeLock.current) onClose(); }}
       closeOnEsc={!busy} closeOnOverlayClick={!busy} isCentered>
       <AlertDialogOverlay bg="blackAlpha.600">
         <AlertDialogContent bg="surface.panel" border="1px solid" borderColor="surface.border" mx={4}>
@@ -160,8 +169,11 @@ export default function GroupMembershipDialog({
             <HStack spacing={2}><Icon as={VscAccount} /><Text>{groupScope === "group" ? "Members" : "Group access"}{groupLabel && ` · ${groupLabel}`}</Text></HStack>
           </AlertDialogHeader>
           <AlertDialogBody maxH="360px" overflowY="auto">
-            {!action && !busy && (groupScope !== "group" || snapshot) &&
+            {!action && !membershipBusy && (groupScope !== "group" || snapshot) &&
               <GroupAudiencePanel scope={scope} groupScope={groupScope} onAccessLost={onLeft} />}
+            {!action && !membershipBusy && (groupScope === "org" || (groupScope === "group" && snapshot)) &&
+              <GroupPurposePanel key={JSON.stringify([scope.groupId, scope.orgId, scope.actorEmail, scope.actorRole, groupScope])}
+                scope={{ ...scope, groupScope }} onSavingChange={setPurposeSaving} />}
             {groupScope === "group" && <Text fontSize="xs" color="ink.subtle" mb={3}>
               Enrolled members can access this group and its workspaces. Organization managers and the instance owner may also have access.
             </Text>}
@@ -173,7 +185,7 @@ export default function GroupMembershipDialog({
                 if (controller && !locked.current) { setNotice(""); void refresh(controller); }
               }}>Try again</Button>
             )}
-            {!action && !busy && groupScope === "group" && snapshot?.canManage &&
+            {!action && !membershipBusy && groupScope === "group" && snapshot?.canManage &&
               (scope.actorRole === "user" || scope.actorRole === "admin" || scope.actorRole === "root") && (
                 <GroupInvitationsPanel key={JSON.stringify([scope.groupId, scope.orgId, snapshot.actorId, scope.actorRole])}
                   scope={{ ...scope, kind: "manager", actorRole: scope.actorRole, actorId: snapshot.actorId }}
@@ -248,7 +260,7 @@ export default function GroupMembershipDialog({
                   );
                 })}
                 {snapshot.canManage && !selecting && !query.trim() && candidates.length > 0 && (
-                  <Button size="xs" variant="ghost" color="brand.400" onClick={() =>
+                  <Button size="xs" variant="ghost" color="brand.400" isDisabled={busy} onClick={() =>
                     setAction({ kind: "add_all", expectedOwnerId: snapshot.detail.group.created_by, memberIds: candidates })}
                   >Add everyone ({candidates.length} left)</Button>
                 )}
@@ -287,7 +299,7 @@ export default function GroupMembershipDialog({
             )}
           </AlertDialogBody>
           <AlertDialogFooter gap={2}>
-            {snapshot?.canLeave && !action && <Button colorScheme="red" variant="ghost" size="sm"
+            {snapshot?.canLeave && !action && <Button colorScheme="red" variant="ghost" size="sm" isDisabled={busy}
               onClick={() => setAction({ kind: "leave", expectedOwnerId: snapshot.detail.group.created_by })}>Leave group</Button>}
             <Button ref={closeRef} size="sm" colorScheme="brand" isDisabled={busy} onClick={onClose}>Done</Button>
           </AlertDialogFooter>
