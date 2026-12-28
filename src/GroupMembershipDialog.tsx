@@ -1,6 +1,6 @@
 import {
   AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogOverlay, Box, Button, Center, Flex,
+  AlertDialogHeader, AlertDialogOverlay, Box, Button, Center, Checkbox, Flex,
   HStack, Icon, Input, Spinner, Text, VStack,
 } from "@chakra-ui/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { watchMembershipVisibility } from "./groupMembershipVisibility";
 import GroupAudiencePanel from "./GroupAudiencePanel";
 import { GroupInvitationsPanel } from "./GroupInvitationsPanel";
 import {
-  changeMembership, eligible, membershipAccountLabel, MembershipAction, MembershipScope,
+  changeMembership, eligible, isBulkEnrollment, membershipAccountLabel, selectableEnrollmentIds, MembershipAction, MembershipScope,
   MembershipSnapshot, MembershipUnavailable, readMembership,
 } from "./groupMembershipClient";
 
@@ -40,7 +40,10 @@ export default function GroupMembershipDialog({
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [action, setAction] = useState<MembershipAction | null>(null);
-  const target = action && action.kind !== "leave" && action.kind !== "add_all"
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const endSelection = () => { setSelecting(false); setSelected(new Set()); };
+  const target = action && action.kind !== "leave" && !isBulkEnrollment(action)
     ? snapshot?.roster.find(m => m.id === action.memberId) : null;
 
   const targetLabel = target ? membershipAccountLabel(target) : "";
@@ -61,7 +64,7 @@ export default function GroupMembershipDialog({
       live.current = null;
       locked.current = false;
       setVisibleVisit(null); setBusy(false); setSnapshot(null);
-      setAction(null); setNotice(""); setQuery("");
+      setAction(null); setNotice(""); setQuery(""); endSelection();
     });
     return () => { stop(); live.current = null; };
   }, [scope.groupId, scope.orgId, scope.actorEmail, scope.actorRole, groupScope]);
@@ -69,7 +72,7 @@ export default function GroupMembershipDialog({
   async function refresh(controller: AbortController, changed = false) {
     const current = () => live.current === controller && !controller.signal.aborted;
     if (!current()) return;
-    setSnapshot(null);
+    setSnapshot(null); endSelection();
     setLoading(true);
     try {
       const next = await readMembership(scope, controller.signal);
@@ -90,7 +93,7 @@ export default function GroupMembershipDialog({
   }
 
   useEffect(() => {
-    if (action?.kind === "add_all") bulkHeading.current?.focus();
+    if (isBulkEnrollment(action)) bulkHeading.current?.focus();
     else if (action) confirmRef.current?.focus();
   }, [action]);
 
@@ -111,7 +114,7 @@ export default function GroupMembershipDialog({
         return;
       }
       setNotice(action.kind === "transfer" ? "Ownership transferred. The previous owner remains a member." :
-        action.kind === "add" ? "Member added." : action.kind === "add_all" ? "Members added." : "Member removed.");
+        action.kind === "add" ? "Member added." : isBulkEnrollment(action) ? "Members added." : "Member removed.");
       await refresh(controller, true);
     } catch (error) {
       if (!current()) return;
@@ -133,11 +136,14 @@ export default function GroupMembershipDialog({
   ) ?? [];
   const ownerId = snapshot?.detail.group.created_by;
   const groupLabel = snapshot?.detail.group.name ?? (groupScope === "group" ? "" : groupName);
-  const reviewedIds = action?.kind === "add_all" ? new Set(action.memberIds) : null;
+  const reviewedIds = isBulkEnrollment(action) ? new Set(action.memberIds) : null;
   const confirmLabel = action?.kind === "transfer" ? "Transfer ownership" :
-    action?.kind === "leave" ? "Leave group" : action?.kind === "add" ? "Add member" : action?.kind === "add_all" ? "Add everyone" : "Remove member";
+    action?.kind === "leave" ? "Leave group" : action?.kind === "add" ? "Add member" :
+      action?.kind === "add_all" ? "Add everyone" : action?.kind === "add_selected" ? "Add selected" : "Remove member";
   const candidates = snapshot?.roster.filter(m => m.id !== ownerId && !snapshot.detail.member_ids.includes(m.id))
     .map(m => m.id) ?? [];
+  const selectable = snapshot ? selectableEnrollmentIds(snapshot) : new Set<number>();
+  const selectedIds = snapshot?.roster.filter(m => selected.has(m.id) && selectable.has(m.id)).map(m => m.id) ?? [];
 
   if (visibleVisit == null) return null;
 
@@ -176,6 +182,18 @@ export default function GroupMembershipDialog({
                   <Icon as={VscSearch} color="ink.subtle" />
                   <Input aria-label="Search people" placeholder="Search people…" variant="unstyled" size="sm" value={query} onChange={e => setQuery(e.target.value)} />
                 </HStack>
+                {snapshot.canManage && selectable.size > 0 && (
+                  selecting ? <Box mb={2}>
+                    <Text role="status" fontSize="xs" color="ink.muted" mb={1}>{selected.size} selected for direct membership</Text>
+                    <Flex flexWrap="wrap" gap={1}>
+                      <Button size="xs" variant="outline" isDisabled={busy || !selectedIds.length || selectedIds.length !== selected.size}
+                        onClick={() => setAction({ kind: "add_selected", expectedOwnerId: snapshot.detail.group.created_by, memberIds: selectedIds })}>Review selected accounts</Button>
+                      <Button size="xs" variant="ghost" isDisabled={busy || !selected.size} onClick={() => setSelected(new Set())}>Clear selection</Button>
+                      <Button size="xs" variant="ghost" isDisabled={busy} onClick={endSelection}>Stop selecting</Button>
+                    </Flex>
+                  </Box> : <Button size="xs" variant="outline" mb={2} isDisabled={busy}
+                    onClick={() => setSelecting(true)}>Select accounts to add</Button>
+                )}
                 {shown.map(m => {
                   const owner = m.id === ownerId;
                   const enrolled = snapshot.detail.member_ids.includes(m.id);
@@ -199,7 +217,18 @@ export default function GroupMembershipDialog({
                           </Text>
                         </Box>
                       </HStack>
-                      {actionable && (
+                      {selecting && selectable.has(m.id) && (
+                        <Checkbox size="sm" aria-label={`Select ${account} for direct membership`} isChecked={selected.has(m.id)}
+                          isDisabled={busy} onChange={e => {
+                            const checked = e.target.checked;
+                            setSelected(previous => {
+                              const next = new Set(previous);
+                              if (checked) next.add(m.id); else next.delete(m.id);
+                              return next;
+                            });
+                          }}>Select</Checkbox>
+                      )}
+                      {!selecting && actionable && (
                         <HStack spacing={1} flexWrap="wrap">
                           {enrolled && <Button size="xs" variant="outline" isDisabled={busy}
                             aria-label={`Transfer ownership to ${account}`}
@@ -214,7 +243,7 @@ export default function GroupMembershipDialog({
                     </Flex>
                   );
                 })}
-                {snapshot.canManage && !query.trim() && candidates.length > 0 && (
+                {snapshot.canManage && !selecting && !query.trim() && candidates.length > 0 && (
                   <Button size="xs" variant="ghost" color="brand.400" onClick={() =>
                     setAction({ kind: "add_all", expectedOwnerId: snapshot.detail.group.created_by, memberIds: candidates })}
                   >Add everyone ({candidates.length} left)</Button>
@@ -222,9 +251,9 @@ export default function GroupMembershipDialog({
                 {!shown.length && <Text fontSize="sm" color="ink.muted">No matching people.</Text>}
               </>
             )}
-            {snapshot && action && (action.kind === "leave" || action.kind === "add_all" || target) && (
+            {snapshot && action && (action.kind === "leave" || isBulkEnrollment(action) || target) && (
               <VStack align="stretch" spacing={2} border="1px solid" borderColor="surface.border" borderRadius="md" p={3}>
-                {action.kind === "add_all"
+                {isBulkEnrollment(action)
                   ? <h3 ref={bulkHeading} tabIndex={-1}>Review accounts to add</h3>
                   : <Text fontWeight="semibold" fontSize="sm">{confirmLabel}?</Text>}
                 <Text fontSize="sm" overflowWrap="anywhere">
@@ -232,8 +261,8 @@ export default function GroupMembershipDialog({
                     ? `Make ${targetLabel} the owner of “${groupLabel}”? The previous owner will remain a member. The new owner can manage membership and transfer ownership.`
                     : action.kind === "leave"
                       ? `Leave “${groupLabel}”? You will lose access to its chat, workspaces, and files. A manager will need to add you again.`
-                      : action.kind === "add_all"
-                        ? `Give the following ${action.memberIds.length === 1 ? "account" : `${action.memberIds.length} accounts`} direct membership in “${groupLabel}” and access to its workspaces? This does not send invitations or ask recipients to accept. Existing ownership will not change.`
+                      : isBulkEnrollment(action)
+                        ? `Give the following ${action.memberIds.length === 1 ? "account" : `${action.memberIds.length} accounts`} direct membership in “${groupLabel}” and access to its workspaces? This does not send invitations or ask recipients to accept. Existing ownership will not change. Accounts are added one at a time; a failure may leave some added.`
                         : action.kind === "add"
                         ? `Allow ${targetLabel} to access “${groupLabel}” and its workspaces?`
                         : `Remove ${targetLabel} from “${groupLabel}”? Organization managers may retain access independently.`}
@@ -246,7 +275,7 @@ export default function GroupMembershipDialog({
                 )}
                 <HStack justify="flex-end" flexWrap="wrap">
                   <Button size="sm" ref={confirmRef} variant="ghost" isDisabled={busy} onClick={() => setAction(null)}>Cancel</Button>
-                  <Button size="sm" colorScheme={action.kind === "add" || action.kind === "add_all" ? "brand" : "red"} isLoading={busy} onClick={() => void submit()}>
+                  <Button size="sm" colorScheme={action.kind === "add" || isBulkEnrollment(action) ? "brand" : "red"} isLoading={busy} onClick={() => void submit()}>
                     {confirmLabel}
                   </Button>
                 </HStack>

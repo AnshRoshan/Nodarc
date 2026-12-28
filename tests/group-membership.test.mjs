@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changeMembership, readMembership, eligible, membershipAccountLabel, MembershipUnavailable, removeMembershipGroup, updateMembershipGroup } from "../src/groupMembershipClient.ts";
+import { changeMembership, readMembership, eligible, selectableEnrollmentIds, membershipAccountLabel, MembershipUnavailable, removeMembershipGroup, updateMembershipGroup } from "../src/groupMembershipClient.ts";
 
 const member = (id, role="user") => ({id,role,email:`user-${id}@example.invalid`,name:`Member ${id}`});
 function fixture({actor=1, role="user", group=7, org=5, owner=1, enrolled=[1,2], delay=async()=>{}, status=200}={}) {
@@ -148,4 +148,67 @@ test("bulk review preserves exact accounts across roster reordering and irreleva
   f.roster[1].name="Already enrolled"; f.roster.reverse();
   await changeMembership(f.scope,before,{kind:"add_all",expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,f.send);
   assert.deepEqual(f.calls.filter(c=>c.method).map(c=>JSON.parse(c.body).user_id),[3,4]);
+});
+
+test("selected enrollment posts only the explicitly reviewed subset, never unselected new or unchanged accounts", async () => {
+  const f=fixture();f.roster.push(member(5),member(6));
+  const before=await readMembership(f.scope,f.abort.signal,f.send);
+  assert.deepEqual([...selectableEnrollmentIds(before)],[3,4,5,6]);
+  f.roster.push(member(7));f.state.enrolled=[1,2,4]; // unrelated new/enrolled accounts do not expand the subset
+  const action={kind:"add_selected",expectedOwnerId:1,memberIds:[3,5]};
+  await changeMembership(f.scope,before,action,f.abort.signal,f.send);
+  assert.deepEqual(f.calls.filter(c=>c.method==="POST").map(c=>JSON.parse(c.body).user_id),[3,5]);
+});
+
+test("selected enrollment rejects empty, duplicate, owner, self, enrolled, absent and stale recipients", async () => {
+  const f=fixture({actor:4,role:"admin"}), before=await readMembership(f.scope,f.abort.signal,f.send);
+  assert.deepEqual([...selectableEnrollmentIds(before)],[3]);
+  for(const ids of [[],[3,3],[1],[2],[4],[999],[3,999]]) {
+    const action={kind:"add_selected",expectedOwnerId:1,memberIds:ids};
+    assert.equal(eligible(before,action),false);
+    await assert.rejects(changeMembership(f.scope,before,action,f.abort.signal,f.send),/Membership changed/);
+  }
+  assert.equal(f.calls.filter(c=>c.method==="POST").length,0);
+  const ordinary=fixture({actor:2}), enrolled=await readMembership(ordinary.scope,ordinary.abort.signal,ordinary.send);
+  assert.deepEqual([...selectableEnrollmentIds(enrolled)],[]);
+  assert.equal(eligible(enrolled,{kind:"add_selected",expectedOwnerId:1,memberIds:[3]}),false);
+});
+
+test("selected enrollment requires exact reviewed labels, roles, owner and group before any write", async () => {
+  for(const drift of ["name","email","role","enrolled","owner","groupName"]) {
+    const f=fixture(), before=await readMembership(f.scope,f.abort.signal,f.send);
+    if(drift==="owner") f.state.owner=2;
+    else if(drift==="groupName") f.state.groupName="Renamed";
+    else if(drift==="enrolled") f.state.enrolled=[1,2,3];
+    else f.roster[2][drift]=drift==="role"?"admin":`changed-${drift}`;
+    await assert.rejects(changeMembership(f.scope,before,{kind:"add_selected",expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,f.send));
+    assert.equal(f.calls.filter(c=>c.method==="POST").length,0);
+  }
+});
+
+test("selected batch stops at its first unconfirmed addition; no replay or later recipients", async () => {
+  const f=fixture();f.roster.push(member(5));
+  const before=await readMembership(f.scope,f.abort.signal,f.send), mutations=[];
+  const transport=async(path,opts)=>{
+    if(opts.method==="POST"){
+      const id=JSON.parse(opts.body).user_id;mutations.push(id);
+      if(id===4) return new Response("unavailable",{status:503});
+    }
+    return f.send(path,opts);
+  };
+  await assert.rejects(changeMembership(f.scope,before,{kind:"add_selected",expectedOwnerId:1,memberIds:[3,4,5]},f.abort.signal,transport),
+    /Some additions may have completed/);
+  assert.deepEqual(mutations,[3,4]);
+});
+
+test("selected enrollment rechecks the live actor after current roster proof", async () => {
+  const f=fixture(),before=await readMembership(f.scope,f.abort.signal,f.send);
+  let reads=0;
+  const send=async (path,opts)=>{
+    if(path==="/api/me"&&++reads===2) return new Response(JSON.stringify(member(2)));
+    return f.send(path,opts);
+  };
+  await assert.rejects(changeMembership(f.scope,before,{kind:"add_selected",expectedOwnerId:1,memberIds:[3]},f.abort.signal,send),
+    /signed-in account changed/);
+  assert.equal(f.calls.filter(c=>c.method==="POST").length,0);
 });
