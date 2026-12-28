@@ -32,6 +32,8 @@ export default function WorkspaceOwnerDialog({ scope, onClose, onRefresh }: Prop
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  // A failed follow-up read does not change what is known about the write.
+  const [loadNotice, setLoadNotice] = useState("");
   const target = review?.candidates.find(m => String(m.id) === targetId);
 
   function isCurrent(controller: AbortController) {
@@ -40,12 +42,12 @@ export default function WorkspaceOwnerDialog({ scope, onClose, onRefresh }: Prop
   }
   async function reload(controller: AbortController) {
     if (!isCurrent(controller)) return;
-    setLoading(true); setReview(null); setTargetId(""); setConfirm(false);
+    setLoading(true); setReview(null); setTargetId(""); setConfirm(false); setLoadNotice("");
     try {
       const fresh = await readWorkspaceOwner(scope, controller.signal);
       if (isCurrent(controller)) setReview(fresh);
     } catch {
-      if (isCurrent(controller)) setNotice("Workspace access or ownership could not be verified. Refresh and try again.");
+      if (isCurrent(controller)) setLoadNotice("Workspace access or ownership could not be verified. Refresh and try again.");
     } finally {
       if (isCurrent(controller)) setLoading(false);
     }
@@ -59,7 +61,7 @@ export default function WorkspaceOwnerDialog({ scope, onClose, onRefresh }: Prop
       if (!live.current) return;
       interrupted = locked.current;
       live.current.abort(); live.current = null; locked.current = false;
-      setReview(null); setConfirm(false); setTargetId(""); setNotice("");
+      setReview(null); setConfirm(false); setTargetId(""); setNotice(""); setLoadNotice("");
       setBusy(false); setVisit(0);
     };
     const reconcile = () => {
@@ -117,6 +119,7 @@ export default function WorkspaceOwnerDialog({ scope, onClose, onRefresh }: Prop
           <AlertDialogBody maxH="60dvh" overflowY="auto">
             <Stack spacing={3}>
               {notice && <Text role="status" fontSize="sm">{notice}</Text>}
+              {loadNotice && <Text role="status" fontSize="sm">{loadNotice}</Text>}
               {loading && <HStack role="status"><Spinner size="sm" /><Text fontSize="sm">Checking current workspace access…</Text></HStack>}
               {!review && !loading && <Button size="sm" variant="outline" isDisabled={busy}
                 onClick={() => { if (live.current) void reload(live.current); }}>Refresh workspace</Button>}
