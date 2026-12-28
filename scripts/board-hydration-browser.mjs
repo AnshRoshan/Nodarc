@@ -45,14 +45,15 @@ const browser=await chromium.launch({headless:true,
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 try {
   const origin="http://fixture.invalid";
-  for (const [theme, background, interactive] of [
+  for (const [theme, background, interactive, malformed] of [
     ["light", "#ffffff", false], ["dark", "#e7f5ff", false],
-    ["dark", null, false], ["light", null, true],
+    ["dark", null, false], ["light", null, true], ["light", null, false, true],
   ]) {
     const page=await browser.newPage({viewport:{width:1050,height:760}});
     const puts=[],errors=[], fontUrls=[], outsideFontRequests=[];
     let rev=4, reads=0;
     let data={type:"excalidraw",version:2,elements:[],appState:background?{viewBackgroundColor:background}:{}};
+    if (malformed) data.elements={unexpected:"original content"};
     page.on("pageerror",e=>errors.push(e.message));
     await page.route("**/*", async route=>{
       const url=new URL(route.request().url());
@@ -82,6 +83,23 @@ try {
     });
     await page.goto(origin+"/?"+theme,{waitUntil:"domcontentloaded"});
     const canvas=page.locator("canvas.interactive");
+    if (malformed) {
+      await page.getByText(/This board could not be opened because its scene data is invalid/).waitFor();
+      assert.equal(await canvas.count(),0);
+      const originalReads=reads;
+      await page.getByRole("button",{name:"Retry"}).click();
+      for(let i=0;reads===originalReads && i<50;i++) await sleep(100);
+      assert.ok(reads>originalReads);
+      await page.getByRole("button",{name:"Retry"}).waitFor();
+      assert.equal(await canvas.count(),0);
+      assert.deepEqual(data.elements,{unexpected:"original content"}); assert.deepEqual(puts,[]);
+      // Once the shared file is repaired, Retry accepts a valid legacy
+      // double-encoded sparse scene without opening an empty overwrite path.
+      data=JSON.stringify({type:"excalidraw",version:2,elements:[]});
+      await page.getByRole("button",{name:"Retry"}).click();
+      await canvas.waitFor(); await page.waitForTimeout(1500);
+      assert.deepEqual(puts,[]); assert.deepEqual(errors,[]); await page.close(); continue;
+    }
     await canvas.waitFor();
     await page.waitForFunction(()=>typeof window.receiveScene==="function");
     await page.waitForTimeout(1800); // beyond the actual autosave debounce
@@ -97,6 +115,10 @@ try {
       const peerColor="#e7f5ff";
       await page.evaluate(color=>window.receiveScene({elements:[],appState:{viewBackgroundColor:color}}),peerColor);
       data={...data,appState:{viewBackgroundColor:peerColor}};
+      await page.waitForTimeout(1000); assert.equal(puts.length,0);
+      // A malformed peer envelope is ignored in its entirety: a valid
+      // field alongside an invalid one is not applied or written separately.
+      await page.evaluate(()=>window.receiveScene({elements:{invalid:true},appState:{viewBackgroundColor:"#ff0000"}}));
       await page.waitForTimeout(1000); assert.equal(puts.length,0);
       await page.locator('label[title^="Rectangle"]').click();
       const box=await canvas.boundingBox();
@@ -124,8 +146,19 @@ try {
       assert.ok(puts.at(-1).elements.some(e=>e.type==="text"&&e.fontFamily===5&&e.text==="Workspace note"));
       assert.ok(fontUrls.length>0); assert.deepEqual(outsideFontRequests,[]);
 
+      // Another editor can change the stored file after this page opens.
+      // The save's fresh read must also refuse the malformed revision.
+      const originals=puts.length;
+      data={type:"excalidraw",elements:{unexpected:"shared revision"}}; rev++;
+      await page.locator('label[title^="Rectangle"]').click();
+      await page.mouse.move(box.x+700,box.y+300); await page.mouse.down();
+      await page.mouse.move(box.x+860,box.y+400,{steps:5}); await page.mouse.up();
+      await page.getByRole("status").filter({hasText:"Save not confirmed"}).waitFor();
+      assert.equal(puts.length,originals);
+      assert.deepEqual(data.elements,{unexpected:"shared revision"});
+
     }
     assert.deepEqual(errors,[]); await page.close();
   }
-  console.log("PASS genuine Excalidraw: sparse/explicit light and dark scenes, remote revisions, received color, local rectangle and explicit color edit, self-hosted default face under production CSP.");
+  console.log("PASS genuine Excalidraw: malformed stored scene refusal and legacy recovery, sparse/explicit light and dark scenes, remote revisions, received color, local rectangle and explicit color edit, self-hosted default face under production CSP.");
 } finally { await browser.close(); }
