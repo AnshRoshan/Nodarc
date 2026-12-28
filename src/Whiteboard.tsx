@@ -138,7 +138,7 @@ async function persistDetached(
   }
 }
 
-function sceneFingerprint(scene: BoardScene) {
+function sceneFingerprint(scene: BoardScene, displayBackground: string) {
   return JSON.stringify({
     elements: scene.elements.map((element) => [
       element.id,
@@ -147,7 +147,10 @@ function sceneFingerprint(scene: BoardScene) {
       element.isDeleted,
     ]),
     files: Object.keys(scene.files).sort(),
-    background: scene.appState.viewBackgroundColor,
+    // Excalidraw emits its initial onChange with the displayed background.
+    // An omitted color in an imported scene renders identically to our
+    // fallback; opening it must not turn that presentation into a file write.
+    background: scene.appState.viewBackgroundColor ?? displayBackground,
   });
 }
 
@@ -179,6 +182,7 @@ function BoardAccessBoundary({ file }: { file: api.FileRow }) {
 
 function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => void }) {
   const { colorMode } = useColorMode();
+  const displayBackground = colorMode === "dark" ? "#121212" : "#ffffff";
   const [scene, setScene] = useState<BoardScene | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -415,7 +419,10 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
       if (!sceneRef.current || access.signal.aborted) return;
       collab.current?.setSelection(appState.selectedElementIds);
       const next = { elements, appState, files };
-      if (sceneFingerprint(next) === sceneFingerprint(sceneRef.current)) {
+      if (
+        sceneFingerprint(next, displayBackground) ===
+        sceneFingerprint(sceneRef.current, displayBackground)
+      ) {
         sceneRef.current = next;
         return;
       }
@@ -428,7 +435,7 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
       });
       scheduleFlush();
     },
-    [access, scheduleFlush],
+    [access, displayBackground, scheduleFlush],
   );
 
   useEffect(() => {
@@ -467,7 +474,10 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
         lastServerRevision.current = snapshot.revision;
         applyScene(merged);
 
-        if (sceneFingerprint(merged) !== sceneFingerprint(remote)) {
+        if (
+          sceneFingerprint(merged, displayBackground) !==
+          sceneFingerprint(remote, displayBackground)
+        ) {
           pending.current = merged;
           scheduleFlush();
         }
@@ -481,7 +491,7 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
 
     const interval = window.setInterval(() => void poll(), 1000);
     return () => window.clearInterval(interval);
-  }, [file.id, access, deny, applyScene, scheduleFlush]);
+  }, [file.id, access, deny, applyScene, displayBackground, scheduleFlush]);
 
   if (loadError) {
     return (
@@ -522,8 +532,7 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
               appState: {
                 ...scene.appState,
                 viewBackgroundColor:
-                  scene.appState.viewBackgroundColor ??
-                  (colorMode === "dark" ? "#121212" : "#ffffff"),
+                  scene.appState.viewBackgroundColor ?? displayBackground,
               },
               files: scene.files,
               scrollToContent: true,
