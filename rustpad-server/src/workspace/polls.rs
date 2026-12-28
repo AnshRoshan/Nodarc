@@ -191,6 +191,28 @@ async fn vote(
     Ok(no_store(crypto::seal_reply(&epk, &json!({"ok":true}))))
 }
 
+async fn withdraw_vote(
+    group_id: i64,
+    message_id: i64,
+    session: Option<String>,
+    db: Database,
+    epk: Option<String>,
+) -> Result<Response, Rejection> {
+    let _gate = crate::access_gate().read().await;
+    let user = actor(&db, session).await?;
+    let group = group_for_actor(&db, &user, group_id).await?;
+    if group.scope != "group" {
+        return Ok(err(StatusCode::FORBIDDEN, "polls are only available in shared groups"));
+    }
+    let withdrawn = db.withdraw_group_poll_vote(group_id, message_id, user.id)
+        .await
+        .map_err(|e| warp::reject::custom(DatabaseBusy(e)))?;
+    if !withdrawn {
+        return Ok(err(StatusCode::NOT_FOUND, "poll not found"));
+    }
+    Ok(no_store(crypto::seal_reply(&epk, &json!({"ok":true}))))
+}
+
 pub(super) fn routes(
     db: Database,
 ) -> impl Filter<Extract = (Response,), Error = Rejection> + Clone {
@@ -209,12 +231,21 @@ pub(super) fn routes(
         .and(warp::post())
         .and(warp::header::exact("x-cortex-poll-action", "1"))
         .and(warp::cookie::optional::<String>(SESSION_COOKIE))
-        .and(with_db(db))
+        .and(with_db(db.clone()))
         .and(epk_header())
         .and(warp::body::content_length_limit(16 * 1024))
         .and(warp::body::bytes())
         .and_then(vote);
-    create_poll.or(vote_poll).unify().boxed()
+    // The bodyless DELETE is also explicit and non-simple; no user ID or
+    // optional payload can cause another voter's choice to be withdrawn.
+    let withdraw_poll = warp::path!("group-polls" / i64 / i64 / "vote")
+        .and(warp::delete())
+        .and(warp::header::exact("x-cortex-poll-action", "1"))
+        .and(warp::cookie::optional::<String>(SESSION_COOKIE))
+        .and(with_db(db))
+        .and(epk_header())
+        .and_then(withdraw_vote);
+    create_poll.or(vote_poll).unify().or(withdraw_poll).unify().boxed()
 }
 
 #[cfg(test)]
@@ -409,6 +440,89 @@ mod tests {
         db.clear_messages(group).await.unwrap();
         assert_eq!(db.table_rows("group_poll_option").await.unwrap(), 0);
         assert_eq!(db.table_rows("group_poll_vote").await.unwrap(), 0);
+    }
+
+    async fn withdraw(
+        db: &Database, path: &str, user: &str,
+    ) -> warp::http::Response<bytes::Bytes> {
+        let api = super::super::routes(db.clone(), Default::default(), Default::default(), None)
+            .recover(crate::auth::handle_rejection);
+        warp::test::request().method("DELETE").path(path)
+            .header("cookie", format!("authpad_session=test-{user}"))
+            .header("x-cortex-poll-action", "1")
+            .reply(&api).await
+    }
+
+    #[tokio::test]
+    async fn native_poll_withdrawal_is_idempotent_current_actor_only_and_scoped() {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        let (_file, db, group, other, voter, _) = fixture().await;
+        let creator = db.get_user_by_email("creator").await.unwrap().unwrap();
+        let message = db.create_group_poll(group, creator.id, "Decide",
+            &["Yes".into(), "No".into()], 1).await.unwrap();
+        let vote = format!("/group-polls/{group}/{message}/vote");
+        assert_eq!(post(&db, &vote, "creator", json!({"position":1})).await.status(), StatusCode::OK);
+        assert_eq!(post(&db, &vote, "voter", json!({"position":2})).await.status(), StatusCode::OK);
+        assert_eq!(db.table_rows("group_poll_vote").await.unwrap(), 2);
+
+        for user in ["outsider", "foreign"] {
+            assert_eq!(withdraw(&db, &vote, user).await.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(
+            withdraw(&db, &format!("/group-polls/{other}/{message}/vote"), "voter").await.status(),
+            StatusCode::NOT_FOUND
+        );
+        db.create_message(group, creator.id, "An ordinary message", 2).await.unwrap();
+        let ordinary = db.group_last_msg(group).await.unwrap().unwrap().0;
+        assert_eq!(
+            withdraw(&db, &format!("/group-polls/{group}/{ordinary}/vote"), "voter").await.status(),
+            StatusCode::NOT_FOUND
+        );
+        let api = super::super::routes(db.clone(), Default::default(), Default::default(), None)
+            .recover(crate::auth::handle_rejection);
+        let missing_marker = warp::test::request().method("DELETE").path(&vote)
+            .header("cookie", "authpad_session=test-voter").reply(&api).await;
+        assert!(!missing_marker.status().is_success());
+        let unauthenticated = warp::test::request().method("DELETE").path(&vote)
+            .header("x-cortex-poll-action", "1").reply(&api).await;
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        // Even a root owner without a vote cannot withdraw someone else's.
+        assert_eq!(withdraw(&db, &vote, "owner").await.status(), StatusCode::OK);
+        assert_eq!(db.table_rows("group_poll_vote").await.unwrap(), 2);
+
+        let client = p256::SecretKey::random(&mut rand::thread_rng());
+        let epk = B64.encode(client.public_key().to_sec1_bytes());
+        let encrypted = warp::test::request().method("DELETE").path(&vote)
+            .header("cookie", "authpad_session=test-voter")
+            .header("x-cortex-poll-action", "1")
+            .header("x-cortex-epk", epk.as_str())
+            .reply(&api).await;
+        assert_eq!(encrypted.status(), StatusCode::OK);
+        assert_eq!(encrypted.headers().get("cache-control").unwrap(), "no-store");
+        let sealed: crypto::Envelope = serde_json::from_slice(encrypted.body()).unwrap();
+        let receipt: Value = serde_json::from_slice(&crypto::keys().open(&epk, &sealed).unwrap()).unwrap();
+        assert_eq!(receipt, json!({"ok":true}));
+        assert_eq!(withdraw(&db, &vote, "voter").await.status(), StatusCode::OK);
+        assert_eq!(db.table_rows("group_poll_vote").await.unwrap(), 1);
+        let current = group_chat(&db, group, "voter").await;
+        assert_eq!(current["messages"][0]["poll"], json!({
+            "my_choice":null,"options":[
+                {"position":1,"label":"Yes","votes":1},
+                {"position":2,"label":"No","votes":0}
+            ]
+        }));
+        assert_eq!(group_chat(&db, group, "creator").await["messages"][0]["poll"]["my_choice"], json!(1));
+
+        // A member who loses access cannot withdraw the old vote, even if
+        // their positive membership entry was previously cached.
+        assert_eq!(post(&db, &vote, "voter", json!({"position":1})).await.status(), StatusCode::OK);
+        assert!(db.is_group_member(group, voter).await.unwrap());
+        sqlx::query("DELETE FROM group_member WHERE group_id=?1 AND user_id=?2")
+            .bind(group).bind(voter).execute(db.write()).await.unwrap();
+        assert!(db.is_group_member(group, voter).await.unwrap(), "fixture requires stale positive membership");
+        assert_eq!(withdraw(&db, &vote, "voter").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(db.table_rows("group_poll_vote").await.unwrap(), 2);
+        assert_eq!(group_chat(&db, group, "creator").await["messages"][0]["poll"]["options"][0]["votes"], json!(2));
     }
 
     #[tokio::test]

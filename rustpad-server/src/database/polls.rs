@@ -83,6 +83,44 @@ impl Database {
         Ok(result.rows_affected() == 1)
     }
 
+    /// Withdraw only the caller's own choice from a poll in this group.
+    /// A repeated withdrawal succeeds if the poll still belongs to the group.
+    pub(crate) async fn withdraw_group_poll_vote(
+        &self,
+        group_id: i64,
+        message_id: i64,
+        voter_id: i64,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "DELETE FROM group_poll_vote
+             WHERE message_id=?2 AND user_id=?3 AND EXISTS(
+               SELECT 1 FROM group_poll_option o JOIN message m ON m.id=o.message_id
+               WHERE m.group_id=?1 AND o.message_id=?2
+             )",
+        )
+        .bind(group_id)
+        .bind(message_id)
+        .bind(voter_id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() != 0 {
+            return Ok(true);
+        }
+        // No row may simply mean an already-cleared vote. Distinguish the
+        // current scoped poll from an ordinary message or another group.
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(
+               SELECT 1 FROM group_poll_option o JOIN message m ON m.id=o.message_id
+               WHERE m.group_id=?1 AND o.message_id=?2
+             )",
+        )
+        .bind(group_id)
+        .bind(message_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists != 0)
+    }
+
     /// Read messages and poll aggregates in one snapshot. Only aggregate
     /// counts and the requesting viewer's own choice leave this module.
     pub(crate) async fn list_messages_with_polls(

@@ -473,12 +473,23 @@ export async function createGroupPoll(
 export async function voteGroupPoll(
   groupId: number, messageId: number, position: number, signal?: AbortSignal,
 ): Promise<void> {
-  await encFetch(`/api/group-polls/${groupId}/${messageId}/vote`, {
+  requireMessageAcknowledgment(await encFetch(`/api/group-polls/${groupId}/${messageId}/vote`, {
     method: "POST",
     body: { position },
     headers: { "x-cortex-poll-action": "1" },
     signal,
-  });
+  }));
+}
+
+// Withdraw only the authenticated viewer's choice; no voter ID or payload.
+export async function withdrawGroupPollVote(
+  groupId: number, messageId: number, signal?: AbortSignal,
+): Promise<void> {
+  requireMessageAcknowledgment(await encFetch(`/api/group-polls/${groupId}/${messageId}/vote`, {
+    method: "DELETE",
+    headers: { "x-cortex-poll-action": "1" },
+    signal,
+  }));
 }
 
 export async function clearGroupChat(groupId: number): Promise<void> {

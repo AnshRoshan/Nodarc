@@ -22,7 +22,7 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import { LuChartColumn, LuPlus, LuX } from "react-icons/lu";
 
-import { createGroupPoll, voteGroupPoll } from "./api";
+import { createGroupPoll, voteGroupPoll, withdrawGroupPollVote } from "./api";
 import type { ChatPoll } from "./api";
 import { createMessageDeliveryGuard } from "./chatMessageDelivery";
 import { chatAccessLost } from "./chatSessionScope";
@@ -289,20 +289,26 @@ export function PollCard({
   const request = usePollRequest();
   const toast = useToast();
   const total = poll.options.reduce((sum, o) => sum + o.votes, 0);
-  async function choose(position: number) {
+  async function choose(position: number | null) {
     if (!enabled || poll.my_choice === position) return;
     const op = request.start();
     if (!op) return;
     try {
-      await voteGroupPoll(groupId, messageId, position, op.signal);
+      if (position == null) await withdrawGroupPollVote(groupId, messageId, op.signal);
+      else await voteGroupPoll(groupId, messageId, position, op.signal);
       if (request.current(op)) onChanged();
     } catch {
-      if (request.current(op))
+      if (request.current(op)) {
+        // The request may already have changed the poll. Read the current
+        // tallies; do not predict the result or replay the write.
+        onChanged();
         toast({
-          title: "Could not confirm vote",
+          title: position == null ? "Could not confirm vote withdrawal" : "Could not confirm vote",
+          description: "Check your current choice before changing it again.",
           status: "error",
-          duration: 2500,
+          duration: 3500,
         });
+      }
     } finally {
       request.finish(op);
     }
@@ -354,10 +360,18 @@ export function PollCard({
           </Button>
         ))}
       </VStack>
-      <Text fontSize="xs" opacity={0.85} mt={2} role="status">
-        {total} {total === 1 ? "vote" : "votes"} ·{" "}
-        {poll.my_choice == null ? "Choose one" : "You can change your vote"}
-      </Text>
+      <HStack mt={2} align="center" justify="space-between" flexWrap="wrap">
+        <Text fontSize="xs" opacity={0.85} role="status">
+          {total} {total === 1 ? "vote" : "votes"} ·{" "}
+          {poll.my_choice == null ? "Choose one" : "You can change or withdraw your vote"}
+        </Text>
+        {poll.my_choice != null && <Button type="button" size="xs" variant="ghost"
+          minH={{base:"44px",md:"24px"}} color="inherit"
+          isDisabled={!enabled || request.busy}
+          aria-label="Withdraw your vote" onClick={() => choose(null)}>
+          Withdraw vote
+        </Button>}
+      </HStack>
     </Box>
   );
 }
