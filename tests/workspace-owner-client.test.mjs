@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readWorkspaceOwner, handoffWorkspaceOwner, WorkspaceOwnerUnconfirmed } from "../src/workspaceOwnerClient.ts";
+import { readWorkspaceOwner, handoffWorkspaceOwner, WorkspaceOwnerStale, WorkspaceOwnerUnconfirmed } from "../src/workspaceOwnerClient.ts";
 
 const person = (id, role="user") => ({id, role, name:`Person ${id}`, email:`person-${id}@example.invalid`});
 function fixture({actor=1,role="user",groupScope="group",owner=1,groupOwner=5,memberIds=[1,2,5]}={}) {
@@ -86,4 +86,32 @@ test("an uncertain ownership write is not replayed",async()=>{
   f.state.noAck=true;
   await assert.rejects(()=>f.confirm(r,r.candidates[0]),WorkspaceOwnerUnconfirmed);
   assert.equal(f.writes().length,1);
+});
+
+
+test("another eligible manager signing in during roster reads cannot receive the old review or dispatch its handoff",async()=>{
+  for(const action of ["review","confirm"]) {
+    const f=fixture(), review=action==="confirm"?await f.read():null;
+    // The roster still contains the original owner and independently
+    // authorized admin, so the existing ownership checks alone are satisfied.
+    f.state.hook=async path=>{
+      if(path==="/api/groups/8") f.state.identity=person(4,"admin");
+    };
+    const operation=review?f.confirm(review,review.candidates[0]):f.read();
+    await assert.rejects(operation,WorkspaceOwnerStale);
+    assert.equal(f.writes().length,0);
+  }
+});
+
+test("aborting the final identity read fences review and handoff even if the adapter resolves",async()=>{
+  for(const action of ["review","confirm"]) {
+    const f=fixture(), review=action==="confirm"?await f.read():null;
+    let reads=0;
+    f.state.hook=async path=>{
+      if(path==="/api/me"&&++reads===2) f.controller.abort();
+    };
+    const operation=review?f.confirm(review,review.candidates[0]):f.read();
+    await assert.rejects(operation,{name:"AbortError"});
+    assert.equal(f.writes().length,0);
+  }
 });

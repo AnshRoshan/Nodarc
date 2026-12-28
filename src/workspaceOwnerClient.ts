@@ -65,6 +65,12 @@ export async function readWorkspaceOwner(
       !detail.member_ids.includes(scope.actorId!)) unavailable();
   const canManage = root || actor.role === "admin" || workspace.created_by === scope.actorId ||
     group.created_by === scope.actorId;
+  // A different eligible manager may sign in while the parallel roster and
+  // group reads are pending. Recheck the reviewed identity before exposing
+  // candidates or letting the confirmation proceed to the existing write.
+  const currentActor = await ownerJson<Me>("/api/me", init, send);
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  if (currentActor.email !== scope.actorEmail || currentActor.role !== scope.actorRole) unavailable();
   return {
     group, workspace, canManage,
     owner: org.members.find(m => m.id === workspace.created_by) ?? null,
