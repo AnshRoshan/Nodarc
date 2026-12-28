@@ -19,9 +19,10 @@ import {
   PopoverTrigger,
   Text,
   Tooltip,
+  VisuallyHidden,
   useDisclosure,
 } from "@chakra-ui/react";
-import { ReactNode, RefObject, useRef, useState } from "react";
+import { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 import { FiMoon, FiSun } from "react-icons/fi";
 import {
   VscArrowLeft,
@@ -114,6 +115,31 @@ export function GroupChip({
   );
 }
 
+const PRIMARY_CHOICE = "button[data-switch-choice]";
+
+function plainChoiceKey(event: ReactKeyboardEvent) {
+  return !event.defaultPrevented && !event.nativeEvent.isComposing &&
+    !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+function navigateChoices(event: ReactKeyboardEvent<HTMLElement>, filter: RefObject<HTMLInputElement>) {
+  if (!plainChoiceKey(event) || !(event.target instanceof HTMLButtonElement) ||
+      !event.target.matches(PRIMARY_CHOICE)) return;
+  const choices = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(PRIMARY_CHOICE));
+  const current = choices.indexOf(event.target);
+  if (current < 0) return;
+  const next = event.key === "ArrowUp" ? current - 1
+    : event.key === "ArrowDown" ? Math.min(current + 1, choices.length - 1)
+    : event.key === "Home" ? 0
+    : event.key === "End" ? choices.length - 1
+    : null;
+  if (next === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (next < 0) filter.current?.focus();
+  else choices[next]?.focus();
+}
+
 /** An organization is not a room. Only the current authorized spaces appear
  * here; switching one in Chat selects that conversation, never its files. */
 export function SpaceSwitcher({
@@ -122,6 +148,7 @@ export function SpaceSwitcher({
 }: ChromeProps) {
   const groupPop = useDisclosure();
   const groupFilter = useRef<HTMLInputElement>(null);
+  const groupRows = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const visibleGroups = groupChoices(groups, workspaces, members, myId, query);
 
@@ -173,11 +200,17 @@ export function SpaceSwitcher({
             </Flex>
             <SwitchFilter
               inputRef={groupFilter}
+              choicesRef={groupRows}
+              onUnique={groupPop.isOpen && query.trim() && visibleGroups.length === 1 ? () => {
+                // Only the currently visible match can be selected.
+                onSelectGroup(visibleGroups[0].group.id);
+                groupPop.onClose();
+              } : undefined}
               label="Filter spaces"
               query={query}
               onChange={setQuery}
             />
-            <Box>
+            <Box ref={groupRows} onKeyDown={(event) => navigateChoices(event, groupFilter)}>
               {visibleGroups.map(({ group: g, label, detail: summary }) => {
                 const active = g.id === activeGroupId;
                 return (
@@ -218,8 +251,19 @@ export function ProjectSwitcher({
 }: ChromeProps) {
   const wsPop = useDisclosure();
   const wsFilter = useRef<HTMLInputElement>(null);
+  const wsRows = useRef<HTMLDivElement>(null);
+  const priorGroup = useRef(activeGroupId);
   const [query, setQuery] = useState("");
   const groupWs = workspaceChoices(workspaces, activeGroupId, query);
+  useLayoutEffect(() => {
+    // A project filter belongs to a single space visit. Do not carry an
+    // open search into a different space when its scope changes.
+    if (priorGroup.current !== activeGroupId) {
+      priorGroup.current = activeGroupId;
+      wsPop.onClose();
+      setQuery("");
+    }
+  }, [activeGroupId, wsPop.onClose]);
 
   return (
       <Popover
@@ -305,11 +349,16 @@ export function ProjectSwitcher({
             </Flex>
             <SwitchFilter
               inputRef={wsFilter}
+              choicesRef={wsRows}
+              onUnique={wsPop.isOpen && priorGroup.current === activeGroupId && query.trim() && groupWs.visible.length === 1 ? () => {
+                onSelectWorkspace(groupWs.visible[0].id);
+                wsPop.onClose();
+              } : undefined}
               label="Filter projects"
               query={query}
               onChange={setQuery}
             />
-            <Box>
+            <Box ref={wsRows} onKeyDown={(event) => navigateChoices(event, wsFilter)}>
               {groupWs.visible.map((w) => {
                 const active = w.id === detail?.workspace.id;
                 return (
@@ -356,17 +405,25 @@ export function ProjectSwitcher({
 
 function SwitchFilter({
   inputRef,
+  choicesRef,
+  onUnique,
   label,
   query,
   onChange,
 }: {
   inputRef: RefObject<HTMLInputElement>;
+  choicesRef: RefObject<HTMLDivElement>;
+  onUnique?: () => void;
   label: string;
   query: string;
   onChange: (value: string) => void;
 }) {
+  const helpId = useId();
   return (
     <InputGroup size="sm" my={1} px={1}>
+      <VisuallyHidden id={helpId}>
+        Up and Down arrow keys focus visible choices. Enter selects a single matching filtered choice.
+      </VisuallyHidden>
       <InputLeftElement pointerEvents="none" left={1}>
         <Icon as={VscSearch} color="ink.subtle" aria-hidden />
       </InputLeftElement>
@@ -374,10 +431,26 @@ function SwitchFilter({
         ref={inputRef}
         type="search"
         aria-label={label}
+        aria-describedby={helpId}
         placeholder={label}
         autoComplete="off"
         value={query}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(event) => {
+          if (!plainChoiceKey(event)) return;
+          if (event.key === "Enter" && onUnique) {
+            event.preventDefault();
+            event.stopPropagation();
+            onUnique();
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            const rows = choicesRef.current?.querySelectorAll<HTMLButtonElement>(PRIMARY_CHOICE);
+            const target = rows?.[event.key === "ArrowDown" ? 0 : rows.length - 1];
+            if (!target) return;
+            event.preventDefault();
+            event.stopPropagation();
+            target.focus();
+          }
+        }}
       />
     </InputGroup>
   );
@@ -417,6 +490,7 @@ function SwitchRow({
       <Flex
         as="button"
         type="button"
+        data-switch-choice=""
         aria-current={active ? "true" : undefined}
         align="center"
         flex={1}

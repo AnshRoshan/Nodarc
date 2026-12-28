@@ -1,0 +1,129 @@
+// Mounted real Space/Project switcher keyboard acceptance; synthetic admitted
+// groups/projects only. Requires esbuild, app deps, Playwright, Chromium.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { dirname,resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+const require=createRequire(import.meta.url);
+const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
+const {build}=require("esbuild"),{chromium}=require("playwright");
+const bundle=await build({
+  absWorkingDir:root,bundle:true,write:false,jsx:"automatic",target:"es2022",
+  nodePaths:[dirname(dirname(require.resolve("react/package.json")))],
+  define:{"process.env.NODE_ENV":'"production"'},
+  stdin:{resolveDir:root,loader:"jsx",contents:`
+    import React,{useState} from "react";
+    import {createRoot} from "react-dom/client";
+    import {ChakraProvider} from "@chakra-ui/react";
+    import {SpaceSwitcher,ProjectSwitcher} from "./src/AppChrome";
+    import theme from "./src/theme";
+    const me={id:1,email:"fixture",name:"Fixture",role:"user"};
+    const groups=[
+      {id:10,org_id:1,name:"North Alpha",scope:"group",created_by:1,member_count:2},
+      {id:20,org_id:1,name:"North Beta",scope:"group",created_by:1,member_count:3},
+      {id:30,org_id:1,name:"Single Room",scope:"group",created_by:1,member_count:1}
+    ];
+    const projects=[
+      {id:101,group_id:10,name:"Quarterly Plan"},
+      {id:102,group_id:10,name:"Plan Archive"},
+      {id:103,group_id:10,name:"Research Notes"},
+      {id:201,group_id:20,name:"Quarterly Plan"},
+      {id:202,group_id:20,name:"Private Beta"},
+      {id:301,group_id:30,name:"One Project"}
+    ].map(w=>({...w,slug:"fixture-"+w.id,created_by:1}));
+    window.switches=[];window.actions=[];window.requests=[];
+    window.fetch=async(url,init)=>{window.requests.push([String(url),init?.method]);throw Error("Unexpected request")};
+    function App(){
+      const [group,setGroup]=useState(10),[project,setProject]=useState(null);
+      const [admitted,setAdmitted]=useState(groups);
+      window.revokeGroup=id=>setAdmitted(old=>old.filter(g=>g.id!==id));
+      window.forceGroup=id=>{setGroup(id);setProject(null)};
+      const props={me,members:[me],myId:1,groups:admitted,workspaces:projects,activeGroupId:group,
+        groupName:groups.find(g=>g.id===group)?.name,detail:project?{workspace:projects.find(w=>w.id===project),files:[]}:null,
+        onSelectGroup:id=>{window.switches.push(["space",id]);setGroup(id);setProject(null)},
+        onSelectWorkspace:id=>{window.switches.push(["project",id]);setProject(id)},
+        onNewGroup:()=>window.actions.push("new space"),onNewWorkspace:()=>window.actions.push("new project"),
+        renderGroupMenu:g=><button aria-label={"Space actions "+g.name} onClick={()=>window.actions.push(g.id)}>…</button>,
+        renderWorkspaceMenu:w=><button aria-label={"Project actions "+w.name} onClick={()=>window.actions.push(w.id)}>…</button>
+      };
+      return <ChakraProvider theme={theme}><div style={{display:"flex",gap:16,padding:8}}>
+        <SpaceSwitcher {...props}/><ProjectSwitcher {...props}/><button>Elsewhere</button>
+      </div></ChakraProvider>;
+    }
+    createRoot(document.getElementById("root")).render(<App/>);`}
+});
+const browser=await chromium.launch({headless:true,
+  ...(process.env.NODARC_TEST_CHROMIUM?{executablePath:process.env.NODARC_TEST_CHROMIUM}:{})});
+try {
+  const page=await browser.newPage({viewport:{width:390,height:600},serviceWorkers:"block"});
+  const errors=[],network=[];page.on("pageerror",e=>errors.push(e.message));page.setDefaultTimeout(8000);
+  await page.route("**/*",route=>{
+    if(route.request().isNavigationRequest()&&route.request().url()==="https://switcher.example.invalid/")
+      return route.fulfill({contentType:"text/html",body:'<!doctype html><div id="root"></div>'});
+    network.push(route.request().url());return route.abort();
+  });
+  await page.routeWebSocket("**/*",ws=>ws.close());
+  await page.goto("https://switcher.example.invalid/");
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  const spaceTrigger=page.getByRole("button",{name:"Switch space",exact:true});
+  const projectTrigger=page.getByRole("button",{name:"Switch project",exact:true});
+  const space=page.getByRole("dialog",{name:"Choose a space",exact:true});
+  const project=page.getByRole("dialog",{name:"Choose a project",exact:true});
+  const spaces=space.getByRole("searchbox",{name:"Filter spaces"});
+  const projects=project.getByRole("searchbox",{name:"Filter projects"});
+  const choice=(popup,name)=>popup.locator("button[data-switch-choice]").filter({hasText:name});
+  const key=k=>page.keyboard.press(k);
+  const focus=async el=>assert.ok(await el.evaluate(node=>node===document.activeElement));
+  const waitFilterFocus=async label=>page.waitForFunction(label=>
+    document.activeElement?.getAttribute("aria-label")===label,label);
+  const switches=()=>page.evaluate(()=>window.switches);
+  await spaceTrigger.waitFor();
+  await key("Tab");await focus(spaceTrigger);await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");await focus(spaces);
+  assert.match(await spaces.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),/single matching/);
+  await spaces.fill("North");await key("Enter");assert.deepEqual(await switches(),[]);
+  const alpha=choice(space,"North Alpha"),beta=choice(space,"North Beta");
+  await key("ArrowDown");await focus(alpha);await key("ArrowDown");await focus(beta);
+  await key("Home");await focus(alpha);await key("End");await focus(beta);
+  await key("ArrowUp");await focus(alpha);await key("ArrowUp");await focus(spaces);
+  assert.deepEqual(await switches(),[]);
+  await spaces.fill("North Beta");await key("Enter");await space.waitFor({state:"hidden"});
+  assert.deepEqual(await switches(),[["space",20]]);
+  await focus(spaceTrigger);await key("Enter");await space.waitFor();
+  await spaces.fill("absent fixture");await key("ArrowDown");await focus(spaces);
+  await key("Enter");assert.deepEqual(await switches(),[["space",20]]);
+  await key("Escape");await space.waitFor({state:"hidden"});await waitFilterFocus("Switch space");
+  await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");await focus(projects);
+  // Research Notes is in a different space and must not participate.
+  await projects.fill("Research");assert.equal(await project.locator("button[data-switch-choice]").count(),0);
+  await key("Enter");assert.deepEqual(await switches(),[["space",20]]);
+  await projects.fill("Private");await key("Enter");await project.waitFor({state:"hidden"});
+  assert.deepEqual(await switches(),[["space",20],["project",202]]);
+  await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");
+  await projects.fill("Private");await page.evaluate(()=>window.forceGroup(10));
+  await project.waitFor({state:"hidden"});assert.deepEqual(await switches(),[["space",20],["project",202]]);
+  await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");assert.equal(await projects.inputValue(),"");
+  await projects.fill("Plan");await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202]]);
+  const quarterly=choice(project,"Quarterly Plan"),archive=choice(project,"Plan Archive");
+  await key("ArrowDown");await focus(quarterly);
+  // The ancillary action remains reachable by Tab; arrows there do not
+  // hijack the user's intended menu-control focus.
+  await key("Tab");const ancillary=project.getByRole("button",{name:"Project actions Quarterly Plan"});
+  await focus(ancillary);await key("ArrowDown");await focus(ancillary);
+  await key("Shift+Tab");await focus(quarterly);await key("End");await focus(archive);await key("Space");
+  await project.waitFor({state:"hidden"});assert.deepEqual(await switches(),[["space",20],["project",202],["project",102]]);
+  await page.evaluate(()=>window.forceGroup(30));await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");
+  // A single visible choice with no typed filter is not an implicit pick.
+  await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202],["project",102]]);
+  await projects.fill("One Project");await key("Enter");await project.waitFor({state:"hidden"});
+  assert.deepEqual(await switches(),[["space",20],["project",202],["project",102],["project",301]]);
+  // A roster refresh that removes a currently filtered space must not
+  // leave behind a hidden or stale Enter selection.
+  await spaceTrigger.focus();await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");
+  await spaces.fill("North Beta");await choice(space,"North Beta").waitFor();
+  await page.evaluate(()=>window.revokeGroup(20));assert.equal(await choice(space,"North Beta").count(),0);
+  await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202],["project",102],["project",301]]);
+  await key("Escape");await space.waitFor({state:"hidden"});
+  assert.deepEqual(await page.evaluate(()=>window.actions),[]);
+  assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
+  console.log("Passed: actual space/project filters, visible-only Enter, native arrow focus, ancillary Tab, scope change reset and explicit selection.");
+} finally {await browser.close()}
