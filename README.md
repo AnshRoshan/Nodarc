@@ -64,6 +64,13 @@ plaintext content; store backups using independently managed encryption. See
 the [deployment guide](DEPLOY.md#what-deleting-an-organization-destroys) for the
 data-key limits.
 
+Keep deployment secrets, SQLite databases, data-key sidecars and private
+exports outside the source checkout and Docker build context. Git and Docker
+ignore common local artifact names, including nested environment/key/database
+files, but this is not a secret scanner and cannot protect arbitrary custom
+paths. Supply configuration at runtime and mount persistent storage separately.
+Public environment examples should contain placeholders only.
+
 ## Prerequisites
 
 For the Docker installation, install Docker Engine/Desktop with Compose v2.

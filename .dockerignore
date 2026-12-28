@@ -1,20 +1,66 @@
 /.git
+**/.git
 /target
+/rustpad-server/target
+/rustpad-wasm/target
 pkg
+/rustpad-wasm/pkg
 /node_modules
 /dist
-*.local
+**/*.local
 
 Dockerfile
 .dockerignore
-.env
 README.md
 docker-compose.yml
 docker-compose.dev.yml
-graphify-out
-# Secrets + local DB must never enter an image layer (COPY . . in the build).
-seed_users.json
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
+
+# Local environment files and key material can otherwise be sent to the
+# builder and cached in intermediate layers (the frontend uses COPY . .).
+# Explicitly public, placeholder-only environment examples are allowed.
+**/.env
+**/.env.*
+**/.envrc
+!**/.env.example
+!**/.env.sample
+!**/.env.template
+**/seed_users.json
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+
+# SQLite control/tenant databases, journals and data-key sidecars at any depth.
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite-journal
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.sqlite3
+**/*.sqlite3-journal
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+
+# Known local native/container data layouts and exported backup names.
+/data
+/blobs
+/orgs
+/rustpad-server/data
+/rustpad-server/blobs
+/rustpad-server/orgs
+/nodarc-backups
+**/cortex-volume.*
+**/data.tar.gz
+**/data.tar.gz.part
+**/nodarc-export*.zip
+**/nodarc-org-*.zip
+
+# Local worktrees, tool state and private scratch files (also ignored by Git).
+/graphify-out
+/archive
+/.freebuff
+/REASERCH
+/.qoder
