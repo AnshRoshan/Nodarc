@@ -1,4 +1,4 @@
-// Manual mounted regression. Install esbuild and Playwright in a separate
+// Manual mounted regression. Install esbuild and playwright-core in a separate
 // test toolchain; NODE_PATH=<test modules> node scripts/spreadsheet-clipboard-browser.mjs.
 // Optional CORTEX_TEST_CHROMIUM overrides the local browser executable.
 import assert from "node:assert/strict";
@@ -8,12 +8,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const { build } = require("esbuild"), { chromium } = require("playwright");
+const { build } = require("esbuild"), { chromium } = require("playwright-core");
 const XLSX = require("xlsx");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const opts = { bundle: true, write: false, platform: "browser", format: "esm",
   jsx: "automatic", target: "es2022", absWorkingDir: root,
-  nodePaths: [dirname(dirname(require.resolve("react/package.json"))), dirname(dirname(require.resolve("xlsx/package.json")))],
+  nodePaths: [dirname(dirname(require.resolve("react/package.json"))), dirname(dirname(require.resolve("xlsx")))],
   define: { "process.env.NODE_ENV": '"production"' } };
 const [app, worker] = await Promise.all([
   build({ ...opts, stdin: { loader: "jsx", resolveDir: root, contents: `
@@ -67,6 +67,42 @@ try {
   } }));
   await page.goto(base);
   const cell = name => page.getByRole("cell", { name, exact: true });
+  const copied = () => page.evaluate(() => window.clipboardFixture);
+  const headerCopy = async (header, name) => {
+    await header.click({ button: "right" });
+    await page.getByRole("menuitem", { name, exact: true }).click();
+    return copied();
+  };
+  await cell("guard one").click();
+  assert.equal(await headerCopy(page.getByRole("rowheader", {name:"3", exact:true}), "Copy row 3"),
+    '""\tclear me\tguard two');
+  await cell("guard one").click();
+  assert.equal(await headerCopy(page.getByRole("columnheader", {name:"Source", exact:true}), "Copy column A"),
+    'Source\n"two\nlines"\n""\n"tab\t""quote"""');
+  assert.equal(writes, 0);
+
+  // The blank counter at the left stays above the numbered gutter. Column
+  // B lines up with B1 both before and after scrolling a narrow worksheet.
+  await page.setViewportSize({width:320,height:600});
+  const geometry = async (offset) => page.locator("table").evaluate((table, x) => {
+    const scroll = table.parentElement;
+    scroll.scrollLeft = x;
+    const position = e => e.getBoundingClientRect().left;
+    return {
+      moved: scroll.scrollLeft,
+      corner: position(table.tHead.rows[0].cells[0]),
+      gutter: position(table.tBodies[0].rows[0].cells[0]),
+      column: position(table.tHead.rows[0].cells[2]),
+      value: position(table.tBodies[0].rows[0].cells[2]),
+    };
+  }, offset);
+  for (const offset of [0, 60]) {
+    const {moved,corner,gutter,column,value} = await geometry(offset);
+    assert.ok(Math.abs(corner-gutter) < 1 && Math.abs(column-value) < 1);
+    if (offset) assert.ok(moved > 0, "worksheet actually scrolled");
+  }
+  await geometry(0);
+  await page.setViewportSize({width:1280,height:720});
   await cell("two lines").click();
   await cell('tab "quote"').click({ modifiers: ["Shift"] });
   await page.keyboard.press("Control+c");
@@ -74,6 +110,10 @@ try {
   assert.equal(typeof clipboard, "string");
   await cell("replace one").click();
   await page.keyboard.press("Control+v");
+  await cell("guard one").click();
+  assert.equal(await headerCopy(page.getByRole("rowheader", {name:"2", exact:true}), "Copy row 2"),
+    '"two\nlines"\t"two\nlines"\tguard one');
+  assert.equal(writes, 0); // copying an edited row does not save it
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("Spreadsheet saved", { exact: true }).waitFor();
   await cell("guard one").click();
@@ -87,7 +127,7 @@ try {
   assert.deepEqual([sheet.C2?.v, sheet.C3?.v, sheet.C4?.v], rows.slice(1).map(r => r[2]));
   assert.equal(sheet["!ref"], "A1:C4");
   assert.deepEqual(errors, []);
-  console.log("PASS: actual keyboard copy/paste and Save preserve multiline fields, quoted tabs, blank rows and neighboring cells.");
+  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data.");
 } finally {
   await browser?.close(); server.closeAllConnections(); server.close();
 }
