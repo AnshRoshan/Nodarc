@@ -9,6 +9,7 @@ import {
   IconButton,
   Menu,
   MenuButton,
+  MenuItem,
   MenuList,
   Spinner,
   Text,
@@ -65,6 +66,7 @@ import { CHAT_AUDIO_RE as AUDIO_RE, formatChatAttachment, isChatAttachmentLocato
 import { createChatAttachmentBatch } from "./chatAttachmentBatch";
 import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
+import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
 import ConversationSearch from "./ConversationSearch";
 import ReactionOverflow from "./ReactionOverflow";
@@ -102,25 +104,25 @@ const PRESET_EMOJI = ["👍", "❤️", "😄", "🎉", "🙏", "👀"];
 
 // Richer palette for the input's emoji picker.
 const INPUT_EMOJI = [
-  "😀",
-  "😂",
-  "😊",
-  "🥰",
-  "😎",
-  "🤔",
-  "👍",
-  "👏",
-  "🙏",
-  "🔥",
-  "🎉",
-  "❤️",
-  "😢",
-  "😅",
-  "🤯",
-  "🙌",
-  "💯",
-  "✨",
-];
+  ["😀", "Grinning face"],
+  ["😂", "Face with tears of joy"],
+  ["😊", "Smiling face with smiling eyes"],
+  ["🥰", "Smiling face with hearts"],
+  ["😎", "Smiling face with sunglasses"],
+  ["🤔", "Thinking face"],
+  ["👍", "Thumbs up"],
+  ["👏", "Clapping hands"],
+  ["🙏", "Folded hands"],
+  ["🔥", "Fire"],
+  ["🎉", "Party popper"],
+  ["❤️", "Red heart"],
+  ["😢", "Crying face"],
+  ["😅", "Grinning face with sweat"],
+  ["🤯", "Exploding head"],
+  ["🙌", "Raising hands"],
+  ["💯", "Hundred points"],
+  ["✨", "Sparkles"],
+] as const;
 
 // ----- chat preferences (local per-user) -----
 export type WallpaperId = "none" | "ocean" | "aurora" | "mist";
@@ -268,16 +270,21 @@ function ReactionPicker({ onPick, disabled }: { onPick: (emoji: string) => void;
   );
 }
 
-// Emoji button inside the composer — inserts the picked emoji into the draft.
-function EmojiInput({ onPick, disabled }: { onPick: (emoji: string) => void; disabled: boolean }) {
+// A real menu registers each emoji with Chakra's arrow-key navigation.
+function EmojiInput({ onPick, onBegin, onDismiss, disabled }: {
+  onPick: (emoji: string) => void;
+  onBegin: () => void;
+  onDismiss: () => void;
+  disabled: boolean;
+}) {
   const { isOpen, onOpen, onClose } = useDisclosure();
   return (
     <Menu
       isLazy
       placement="top-start"
       isOpen={isOpen}
-      onOpen={onOpen}
-      onClose={onClose}
+      onOpen={() => { onBegin(); onOpen(); }}
+      onClose={() => { onDismiss(); onClose(); }}
     >
       <MenuButton
         as={IconButton}
@@ -292,25 +299,24 @@ function EmojiInput({ onPick, disabled }: { onPick: (emoji: string) => void; dis
         _hover={{ color: "ink.base", bg: "surface.hover" }}
       />
       <MenuList minW="auto" p={1.5}>
-        <Box display="grid" gridTemplateColumns="repeat(6, 1fr)" gap={0.5}>
-          {INPUT_EMOJI.map((e) => (
-            <Box
-              as="button"
+        <Box role="presentation" display="grid" gridTemplateColumns="repeat(6, 1fr)" gap={0.5}>
+          {INPUT_EMOJI.map(([emoji, name]) => (
+            <MenuItem
               type="button"
-              key={e}
+              key={emoji}
+              aria-label={name}
+              title={name}
               px={1.5}
               py={1}
               fontSize="lg"
               lineHeight={1}
               borderRadius="md"
+              justifyContent="center"
               _hover={{ bg: "surface.hover" }}
-              onClick={() => {
-                onPick(e);
-                onClose();
-              }}
+              onClick={() => onPick(emoji)}
             >
-              {e}
-            </Box>
+              {emoji}
+            </MenuItem>
           ))}
         </Box>
       </MenuList>
@@ -839,7 +845,11 @@ function ChatSession({
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const mentionMenuId = useId();
-  const pendingCaret = useRef<{ value: string; caret: number } | null>(null);
+  const pendingCaret = useRef<{ value: string; caret: number; focus?: HTMLTextAreaElement } | null>(null);
+  const emojiSelection = useRef<{
+    element: HTMLTextAreaElement; value: string; start: number; end: number;
+    mode: "message" | "reply" | "edit"; replyId: number | null; editing: number | null;
+  } | null>(null);
   const [typing, setTyping] = useState<number[]>([]);
   const [presence, setPresence] = useState<Record<number, Presence>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1628,10 +1638,47 @@ function ChatSession({
     const next = pendingCaret.current;
     pendingCaret.current = null;
     if (next?.value === draft && inputRef.current) {
-      inputRef.current.setSelectionRange(next.caret, next.caret);
+      const input = inputRef.current;
+      if (next.focus === input && active.current && !input.disabled) input.focus({ preventScroll: true });
+      input.setSelectionRange(next.caret, next.caret);
       autoGrow();
     }
   }, [draft]);
+
+  function rememberEmojiSelection() {
+    const element = inputRef.current;
+    emojiSelection.current = null;
+    // The textarea keeps its selection when focus goes to the menu button.
+    // Capture it before menu items receive focus, rather than appending to
+    // the end or trusting a selection from an earlier composer state.
+    if (!element || element.value !== draftValue.current || !active.current || !canSend ||
+        element.disabled || sendingRef.current || messageLocked ||
+        messageDelivery.phase !== "ready" || editDelivery.phase !== "ready") return;
+    emojiSelection.current = { element, value: element.value,
+      start: element.selectionStart, end: element.selectionEnd,
+      mode: draftMode.current, replyId, editing };
+  }
+
+  function chooseEmoji(emoji: string) {
+    const selection = emojiSelection.current;
+    emojiSelection.current = null;
+    const element = inputRef.current;
+    if (!selection || !element || selection.element !== element ||
+        selection.value !== element.value || selection.value !== draftValue.current ||
+        selection.mode !== draftMode.current || selection.replyId !== replyId || selection.editing !== editing ||
+        !active.current || !canSend || element.disabled || messageLocked || sendingRef.current ||
+        messageDelivery.phase !== "ready" || editDelivery.phase !== "ready") return;
+    const next = insertComposerEmoji(selection.value, selection.start, selection.end, emoji);
+    if (!next) return;
+    setMention(null);
+    if (next.value === draftValue.current) {
+      element.focus({ preventScroll: true });
+      element.setSelectionRange(next.caret, next.caret);
+    } else {
+      pendingCaret.current = { ...next, focus: element };
+      assignDraft(next.value);
+    }
+  }
 
   function insertMention(label: string) {
     const el = inputRef.current;
@@ -2604,14 +2651,9 @@ function ChatSession({
               }}
             />
             <EmojiInput disabled={!canSend || sending || messageLocked}
-              onPick={(e) => {
-                if (sendingRef.current || messageDelivery.phase !== "ready" || editDelivery.phase !== "ready") return;
-                assignDraft(draftValue.current + e);
-                requestAnimationFrame(() => {
-                  inputRef.current?.focus();
-                  autoGrow();
-                });
-              }}
+              onBegin={rememberEmojiSelection}
+              onDismiss={() => { emojiSelection.current = null; }}
+              onPick={chooseEmoji}
             />
             <Textarea
               ref={inputRef}
