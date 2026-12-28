@@ -34,6 +34,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -63,6 +64,8 @@ import PasswordResetDialog from "./PasswordResetDialog";
 import DesktopNotificationPreference from "./DesktopNotificationPreference";
 import { AccountInvitationsPanel } from "./AccountInvitationsPanel";
 import AccountRoleDialog from "./AccountRoleDialog";
+import AccountDirectoryFilters from "./AccountDirectoryFilters";
+import { EMPTY_ACCOUNT_FILTER, filterAccountDirectory } from "./accountDirectory";
 import { reviewRoleChange, sameRoleActor, type RoleChangeReview } from "./accountRoleChange";
 import * as api from "./api";
 import { Me } from "./api";
@@ -1342,6 +1345,8 @@ function ActivityPanel() {
 function OrgMembersPanel({ me }: { me: Me }) {
   const toast = useToast();
   const [members, setMembers] = useState<api.AdminUser[]>([]);
+  const [memberFilter, setMemberFilter] = useState(EMPTY_ACCOUNT_FILTER);
+  const shownMembers = useMemo(() => filterAccountDirectory(members, memberFilter), [members, memberFilter]);
   const [roleReview, setRoleReview] = useState<RoleChangeReview | null>(null);
   useLayoutEffect(() => { setRoleReview(null); }, [me.email, me.role]);
   const [resetTarget, setResetTarget] = useState<api.AdminUser | null>(null);
@@ -1375,6 +1380,7 @@ function OrgMembersPanel({ me }: { me: Me }) {
   // scoped members endpoint. A stale row is never authority for an invitation:
   // the isolated manager rechecks this scope against the server before use.
   const own = members.find(m => m.email === me.email && m.role === "admin");
+  useLayoutEffect(() => { setMemberFilter(EMPTY_ACCOUNT_FILTER); }, [me.email, me.role, own?.id, own?.org_id]);
   const admittedRoleReview = roleReview && sameRoleActor(roleReview, me) &&
     own?.id === roleReview.actor.id && own?.org_id === roleReview.actor.orgId && own?.org_name === roleReview.actor.orgName;
   useLayoutEffect(() => {
@@ -1416,8 +1422,9 @@ function OrgMembersPanel({ me }: { me: Me }) {
       </Card>
       <Card>
         <Text fontWeight={600} fontSize="sm" mb={3}>People ({members.length})</Text>
+        <AccountDirectoryFilters filter={memberFilter} onChange={setMemberFilter} shown={shownMembers.length} total={members.length} />
         <VStack align="stretch" spacing={0}>
-          {members.map((member, index) => {
+          {shownMembers.map((member, index) => {
             const self = member.email === me.email;
             return (
               <Flex key={member.id} py={2.5} gap={2} align="center" flexWrap="wrap"
@@ -1459,6 +1466,7 @@ function OrgMembersPanel({ me }: { me: Me }) {
             );
           })}
           {members.length === 0 && <Text fontSize="sm" color="ink.muted">No members yet.</Text>}
+          {members.length > 0 && shownMembers.length === 0 && <Text fontSize="sm" color="ink.muted">No accounts match these filters.</Text>}
         </VStack>
       </Card>
       {roleReview && admittedRoleReview && <AccountRoleDialog key={JSON.stringify(roleReview)} review={roleReview}
