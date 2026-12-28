@@ -27,11 +27,13 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { FiDownload, FiMousePointer } from "react-icons/fi";
+import { clampSplitRatio, splitRatioAfterKey, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO } from "./splitPaneRatio";
 import {
   VscCheck,
   VscChevronUp,
@@ -641,6 +643,7 @@ function EditorPane(props: EditorPaneProps) {
   const [ratio, setRatio] = useLocalStorageState<number>("cortex-split-ratio", {
     defaultValue: 0.5,
   });
+  const primaryPaneId = useId();
   const rowRef = useRef<HTMLDivElement>(null);
   const restoreAfterClose = useRef<Element | null>(null);
   useLayoutEffect(() => {
@@ -670,7 +673,7 @@ function EditorPane(props: EditorPaneProps) {
     const rect = row.getBoundingClientRect();
     const move = (ev: MouseEvent) =>
       setRatio(
-        Math.min(0.8, Math.max(0.2, (ev.clientX - rect.left) / rect.width)),
+        clampSplitRatio((ev.clientX - rect.left) / rect.width),
       );
     const up = () => {
       window.removeEventListener("mousemove", move);
@@ -709,15 +712,33 @@ function EditorPane(props: EditorPaneProps) {
           <Fragment key={i}>
             {i > 0 && (
               <Box
+                role="separator"
+                tabIndex={0}
+                aria-label="Resize editor panes"
+                aria-orientation="vertical"
+                aria-controls={primaryPaneId}
+                aria-valuemin={MIN_SPLIT_RATIO * 100}
+                aria-valuemax={MAX_SPLIT_RATIO * 100}
+                aria-valuenow={Math.round(ratio * 100)}
                 w="5px"
                 flexShrink={0}
                 cursor="col-resize"
                 bg="surface.border"
                 _hover={{ bg: "brand.500" }}
+                _focusVisible={{ ...TAB_FOCUS, bg: "brand.500" }}
                 onMouseDown={startSplitDrag}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                  const next = splitRatioAfterKey(ratio, event.key);
+                  if (next === null) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setRatio(next);
+                }}
               />
             )}
             <Flex
+              id={i === 0 ? primaryPaneId : undefined}
               data-editor-group={i}
               flex={groups.length === 2 && i === 0 ? `0 0 ${ratio * 100}%` : 1}
               minW={0}
