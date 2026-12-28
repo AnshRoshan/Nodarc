@@ -57,6 +57,8 @@ import PasswordResetDialog from "./PasswordResetDialog";
 import Settings, { humanBytes } from "./Settings";
 import { AccountInvitationsPanel } from "./AccountInvitationsPanel";
 import AccountRoleDialog from "./AccountRoleDialog";
+import AccountDirectoryFilters from "./AccountDirectoryFilters";
+import { EMPTY_ACCOUNT_FILTER, filterAccountDirectory } from "./accountDirectory";
 import { reviewRoleChange, sameRoleActor, type RoleChangeReview } from "./accountRoleChange";
 import WorkspaceApp from "./WorkspaceApp";
 import StableResourceLinks, { useFileLinkIntent } from "./StableResourceLinks";
@@ -135,6 +137,13 @@ function OwnerApp({
   const [inviteOrg, setInviteOrg] = useState<number | null>(null);
   const invitationOrganization = orgs.find(o => o.id === inviteOrg);
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [accountFilter, setAccountFilter] = useState(EMPTY_ACCOUNT_FILTER);
+  const shownUsers = useMemo(() => filterAccountDirectory(users, accountFilter), [users, accountFilter]);
+  useEffect(() => { setAccountFilter(EMPTY_ACCOUNT_FILTER); }, [me.email, me.role]);
+  useEffect(() => {
+    setAccountFilter(filter => typeof filter.organization === "number" &&
+      !orgs.some(org => org.id === filter.organization) ? { ...filter, organization: "all" } : filter);
+  }, [orgs]);
   const [roleReview, setRoleReview] = useState<RoleChangeReview | null>(null);
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -776,10 +785,14 @@ function OwnerApp({
                         {users.length}
                       </Text>
                     </Flex>
-                    {users.length === 0 ? (
+                    <Box px={4} pt={3}>
+                      <AccountDirectoryFilters filter={accountFilter} onChange={setAccountFilter} organizations={orgs}
+                        shown={shownUsers.length} total={users.length} />
+                    </Box>
+                    {shownUsers.length === 0 ? (
                       <Center py={12}>
                         <Text fontSize="sm" color="ink.subtle">
-                          No accounts yet.
+                          {users.length ? "No accounts match these filters." : "No accounts yet."}
                         </Text>
                       </Center>
                     ) : (
@@ -794,7 +807,7 @@ function OwnerApp({
                           </Tr>
                         </Thead>
                         <Tbody>
-                          {users.map((u) => {
+                          {shownUsers.map((u) => {
                             const editing = editUser?.id === u.id;
                             return (
                               <Tr key={u.id} _hover={{ bg: "surface.hover" }}>
