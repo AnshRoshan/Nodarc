@@ -10,6 +10,7 @@ mod blob_save;
 mod chat_history;
 mod chat_replies;
 mod chat_search;
+mod chat_wire;
 mod dm_transfer;
 mod file_links;
 mod group_audience;
@@ -731,7 +732,8 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
         .and(with_db(db.clone()))
         .and(warp::query::<ChatQuery>())
         .and(epk_header())
-        .and(warp::body::bytes())
+        .and(warp::header::optional::<u64>("content-length"))
+        .and(warp::body::stream())
         .and_then(post_chat);
 
     let clear_chat_r = warp::path!("chat")
@@ -757,7 +759,8 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
         .and(with_db(db.clone()))
         .and(warp::query::<DmQuery>())
         .and(epk_header())
-        .and(warp::body::bytes())
+        .and(warp::header::optional::<u64>("content-length"))
+        .and(warp::body::stream())
         .and_then(post_dm);
 
     let clear_dm_r = warp::path!("dm")
@@ -774,7 +777,8 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
         .and(with_auth(db.clone()))
         .and(with_db(db.clone()))
         .and(epk_header())
-        .and(warp::body::bytes())
+        .and(warp::header::optional::<u64>("content-length"))
+        .and(warp::body::stream())
         .and_then(edit_chat);
 
     let delete_chat_msg_r = warp::path!("chat" / i64)
@@ -788,7 +792,8 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
         .and(with_auth(db.clone()))
         .and(with_db(db.clone()))
         .and(epk_header())
-        .and(warp::body::bytes())
+        .and(warp::header::optional::<u64>("content-length"))
+        .and(warp::body::stream())
         .and_then(edit_dm);
 
     let delete_dm_msg_r = warp::path!("dm" / i64)
@@ -2190,13 +2195,22 @@ async fn get_chat(
     )))
 }
 
-async fn post_chat(
+async fn post_chat<S, B>(
     user: User,
     db: Database,
     q: ChatQuery,
     epk: Option<String>,
-    raw: bytes::Bytes,
-) -> Result<impl Reply, Rejection> {
+    declared_length: Option<u64>,
+    body: S,
+) -> Result<impl Reply, Rejection>
+where
+    S: futures::Stream<Item = Result<B, warp::Error>> + Send,
+    B: Buf + Send,
+{
+    let raw = match chat_wire::collect(declared_length, body).await {
+        Ok(raw) => raw,
+        Err(response) => return Ok(response),
+    };
     let _gate = crate::access_gate().read().await;
     let user = current_actor(&db, &user).await?;
     ensure_group(&db, &user, q.group_id).await?;
@@ -2283,13 +2297,22 @@ async fn get_dm(
     )))
 }
 
-async fn post_dm(
+async fn post_dm<S, B>(
     user: User,
     db: Database,
     q: DmQuery,
     epk: Option<String>,
-    raw: bytes::Bytes,
-) -> Result<impl Reply, Rejection> {
+    declared_length: Option<u64>,
+    body: S,
+) -> Result<impl Reply, Rejection>
+where
+    S: futures::Stream<Item = Result<B, warp::Error>> + Send,
+    B: Buf + Send,
+{
+    let raw = match chat_wire::collect(declared_length, body).await {
+        Ok(raw) => raw,
+        Err(response) => return Ok(response),
+    };
     let _gate = crate::access_gate().read().await;
     let user = current_actor(&db, &user).await?;
     let org = dm_ctx(&db, &user, &q).await?;
@@ -2344,13 +2367,22 @@ fn valid_edit(text: &str) -> Option<&str> {
 
 /// Edit one of your own group-chat messages. Author-scoped in the query, so
 /// there's no separate ownership check to get wrong.
-async fn edit_chat(
+async fn edit_chat<S, B>(
     id: i64,
     user: User,
     db: Database,
     epk: Option<String>,
-    raw: bytes::Bytes,
-) -> Result<impl Reply, Rejection> {
+    declared_length: Option<u64>,
+    body: S,
+) -> Result<impl Reply, Rejection>
+where
+    S: futures::Stream<Item = Result<B, warp::Error>> + Send,
+    B: Buf + Send,
+{
+    let raw = match chat_wire::collect(declared_length, body).await {
+        Ok(raw) => raw,
+        Err(response) => return Ok(response),
+    };
     let body: EditBody =
         match crypto::open_request(&epk, &raw).and_then(|b| serde_json::from_slice(&b).ok()) {
             Some(v) => v,
@@ -2407,13 +2439,22 @@ async fn dm_message_allowed(db: &Database, user: &User, id: i64) -> Result<(), R
 }
 
 /// Edit one of your own direct messages (sender-scoped).
-async fn edit_dm(
+async fn edit_dm<S, B>(
     id: i64,
     user: User,
     db: Database,
     epk: Option<String>,
-    raw: bytes::Bytes,
-) -> Result<impl Reply, Rejection> {
+    declared_length: Option<u64>,
+    body: S,
+) -> Result<impl Reply, Rejection>
+where
+    S: futures::Stream<Item = Result<B, warp::Error>> + Send,
+    B: Buf + Send,
+{
+    let raw = match chat_wire::collect(declared_length, body).await {
+        Ok(raw) => raw,
+        Err(response) => return Ok(response),
+    };
     let body: EditBody =
         match crypto::open_request(&epk, &raw).and_then(|b| serde_json::from_slice(&b).ok()) {
             Some(v) => v,
@@ -3077,6 +3118,176 @@ mod permission_tests {
         db.add_group_member(group.id, users[3].id, "member").await.unwrap();
         let personal = db.create_group(org.id, "Personal", users[1].id, 1, "personal").await.unwrap();
         (tmp,db,group,personal,users)
+    }
+
+    #[tokio::test]
+    async fn chat_wire_rejects_declared_and_streamed_oversize_before_mutation() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use std::task::Poll;
+        use std::time::Duration;
+        use warp::hyper::service::Service;
+        let (_tmp, db, group, _, users) = membership_fixture().await;
+        let org = group.org_id;
+        let (alice, bob) = (users[1].id, users[2].id);
+        db.create_message(group.id, alice, "group original", 1).await.unwrap();
+        db.create_dm(org, alice, bob, "dm original", 1).await.unwrap();
+        let group_msg = db.list_messages(group.id, 10).await.unwrap()[0].id;
+        let dm_msg = db.list_dm(org, alice, bob, 10).await.unwrap()[0].id;
+        let paths = [
+            ("POST", format!("/chat?group_id={}", group.id)),
+            ("POST", format!("/dm?with={bob}&org={org}")),
+            ("PATCH", format!("/chat/{group_msg}")),
+            ("PATCH", format!("/dm/{dm_msg}")),
+        ];
+        let mut service = warp::service(routes(db.clone(), Default::default(), Default::default(), None)
+            .recover(crate::auth::handle_rejection));
+        let max = chat_wire::MAX_CHAT_WIRE_BYTES;
+        for (method, path) in &paths {
+            // Known oversized body: the stream must not even be polled.
+            // Authentication still runs before body admission.
+            for authenticated in [true, false] {
+                let polled = Arc::new(AtomicBool::new(false));
+                let did_poll = Arc::clone(&polled);
+                let body = Body::wrap_stream(futures::stream::poll_fn(move |_| {
+                    did_poll.store(true, Ordering::SeqCst);
+                    Poll::<Option<Result<bytes::Bytes, std::io::Error>>>::Pending
+                }));
+                let mut request = warp::http::Request::builder().method(*method).uri(path.as_str())
+                    .header("content-type", "application/json")
+                    .header("content-length", (max + 1).to_string());
+                if authenticated { request = request.header("cookie", "authpad_session=fixture-alice"); }
+                let response = tokio::time::timeout(Duration::from_secs(10), service.call(request.body(body).unwrap()))
+                    .await.unwrap().unwrap();
+                assert_eq!(response.status(), if authenticated {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else { StatusCode::UNAUTHORIZED });
+                assert!(!polled.load(Ordering::SeqCst), "body was polled for {method} {path}");
+            }
+
+            // Count actual streamed bytes regardless of the declared length.
+            // The mismatched known length is possible for a direct Service
+            // call (HTTP transport normally enforces framing); missing length
+            // is normal for streaming/proxied bodies.
+            for declared in [None, Some("1")] {
+                let body = Body::wrap_stream(futures::stream::iter([
+                    Ok::<_, std::io::Error>(bytes::Bytes::from(vec![b'x'; max / 2])),
+                    Ok(bytes::Bytes::from(vec![b'x'; max / 2])),
+                    Ok(bytes::Bytes::from_static(b"x")),
+                ]));
+                let mut request = warp::http::Request::builder().method(*method).uri(path.as_str())
+                    .header("cookie", "authpad_session=fixture-alice")
+                    .header("content-type", "application/json");
+                if let Some(length) = declared { request = request.header("content-length", length); }
+                let response = service.call(request.body(body).unwrap()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let incomplete = Body::wrap_stream(futures::stream::iter([
+                Ok::<_, std::io::Error>(bytes::Bytes::from_static(br#"{"body":"#)),
+                Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "fixture disconnect")),
+            ]));
+            let request = warp::http::Request::builder().method(*method).uri(path.as_str())
+                .header("cookie", "authpad_session=fixture-alice")
+                .header("content-type", "application/json").body(incomplete).unwrap();
+            assert_eq!(service.call(request).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        // All request bodies were invalid or over-budget, no rows touched.
+        let group_rows = db.list_messages(group.id, 10).await.unwrap();
+        let dm_rows = db.list_dm(org, alice, bob, 10).await.unwrap();
+        assert_eq!(group_rows.len(), 1);
+        assert_eq!(dm_rows.len(), 1);
+        assert_eq!(group_rows[0].body, "group original");
+        assert_eq!(dm_rows[0].body, "dm original");
+        assert!(group_rows[0].edited_at.is_none());
+        assert!(dm_rows[0].edited_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn bounded_chat_routes_accept_worst_case_encrypted_valid_message_and_edit() {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        use warp::hyper::service::Service;
+        let (_tmp, db, group, _, users) = membership_fixture().await;
+        let org = group.org_id;
+        let (alice, bob) = (users[1].id, users[2].id);
+        let client = p256::SecretKey::random(&mut rand::thread_rng());
+        let epk = B64.encode(client.public_key().to_sec1_bytes());
+        let first = "\u{0001}".repeat(8000);
+        let changed = "\u{0002}".repeat(8000);
+        let make_envelope = |text: &str| {
+            let plain = serde_json::to_vec(&json!({"body":text})).unwrap();
+            assert_eq!(plain.len(), 48_011); // six escaped JSON bytes per original byte
+            let envelope = serde_json::to_vec(&crypto::keys().seal(&epk, &plain).unwrap()).unwrap();
+            assert_eq!(envelope.len(), 64_069); // actual GCM tag, base64 and JSON
+            assert!(envelope.len() <= chat_wire::MAX_CHAT_WIRE_BYTES);
+            envelope
+        };
+        let original = make_envelope(&first);
+        let edited = make_envelope(&changed);
+        let mut service = warp::service(routes(db.clone(), Default::default(), Default::default(), None)
+            .recover(crate::auth::handle_rejection));
+        // A normal browser supplies a known-length encrypted request. A
+        // proxied/streaming POST without the header is accepted as well.
+        for (path, known) in [
+            (format!("/chat?group_id={}", group.id), true),
+            (format!("/dm?with={bob}&org={org}"), false),
+        ] {
+            let mut req = warp::http::Request::builder().method("POST").uri(path)
+                .header("cookie", "authpad_session=fixture-alice")
+                .header("content-type", "application/json")
+                .header("x-cortex-epk", epk.as_str());
+            if known { req = req.header("content-length", original.len().to_string()); }
+            let res = service.call(req.body(Body::from(original.clone())).unwrap()).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let payload = warp::hyper::body::to_bytes(res.into_body()).await.unwrap();
+            let sealed: crypto::Envelope = serde_json::from_slice(&payload).unwrap();
+            let receipt: serde_json::Value = serde_json::from_slice(&crypto::keys().open(&epk, &sealed).unwrap()).unwrap();
+            assert_eq!(receipt, json!({"ok":true}));
+        }
+        let group_rows = db.list_messages(group.id, 10).await.unwrap();
+        let dm_rows = db.list_dm(org, alice, bob, 10).await.unwrap();
+        assert_eq!(group_rows.len(), 1);
+        assert_eq!(dm_rows.len(), 1);
+        assert_eq!(group_rows[0].body, first);
+        assert_eq!(dm_rows[0].body, first);
+
+        for (path, known) in [
+            (format!("/chat/{}", group_rows[0].id), false),
+            (format!("/dm/{}", dm_rows[0].id), true),
+        ] {
+            let mut req = warp::http::Request::builder().method("PATCH").uri(path)
+                .header("cookie", "authpad_session=fixture-alice")
+                .header("content-type", "application/json")
+                .header("x-cortex-epk", epk.as_str());
+            if known { req = req.header("content-length", edited.len().to_string()); }
+            let res = service.call(req.body(Body::from(edited.clone())).unwrap()).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let payload = warp::hyper::body::to_bytes(res.into_body()).await.unwrap();
+            let sealed: crypto::Envelope = serde_json::from_slice(&payload).unwrap();
+            let receipt: serde_json::Value = serde_json::from_slice(&crypto::keys().open(&epk, &sealed).unwrap()).unwrap();
+            assert_eq!(receipt, json!({"ok":true}));
+        }
+        let group_rows = db.list_messages(group.id, 10).await.unwrap();
+        let dm_rows = db.list_dm(org, alice, bob, 10).await.unwrap();
+        assert_eq!(group_rows.len(), 1);
+        assert_eq!(dm_rows.len(), 1);
+        assert_eq!(group_rows[0].body, changed);
+        assert_eq!(dm_rows[0].body, changed);
+        assert!(group_rows[0].edited_at.is_some());
+        assert!(dm_rows[0].edited_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn chat_wire_limit_accepts_exact_boundary_for_plain_json() {
+        let (_tmp, db, group, _, _) = membership_fixture().await;
+        let mut payload = br#"{"body":"boundary fixture"}"#.to_vec();
+        payload.resize(chat_wire::MAX_CHAT_WIRE_BYTES, b' ');
+        let api = routes(db.clone(), Default::default(), Default::default(), None)
+            .recover(crate::auth::handle_rejection);
+        let res = warp::test::request().method("POST").path(&format!("/chat?group_id={}", group.id))
+            .header("cookie", "authpad_session=fixture-alice")
+            .header("content-type", "application/json")
+            .body(payload).reply(&api).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(db.list_messages(group.id, 10).await.unwrap()[0].body, "boundary fixture");
     }
 
     fn ingress_multipart(name: &str, text: &str) -> Vec<u8> {
