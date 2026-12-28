@@ -1,4 +1,4 @@
-import { Box, Button, Flex, FormControl, FormLabel, Input, Text, VStack } from "@chakra-ui/react";
+import { Box, Button, Flex, FormControl, FormHelperText, FormLabel, Input, Text, VStack } from "@chakra-ui/react";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { canShareInvitations, invitationClipboardWriter, InvitationManager, managerTransport, normalizeInviteUsername, type ManagerScope } from "./invitationManager";
 
@@ -51,6 +51,12 @@ export function AccountInvitationsPanel({ scope }: { scope: ManagerScope }) {
   const busy = view.phase === "busy";
   const ready = view.phase === "ready";
   const username = normalizeInviteUsername(raw);
+  const alreadyPending = username !== null && view.rows.some(row => row.username === username);
+  // Preserve the reviewed username on a refusal or unconfirmed write so the
+  // manager can refresh and check status. Only clear after an admitted issue.
+  useLayoutEffect(() => {
+    if (view.share) setRaw(previous => normalizeInviteUsername(previous) === view.share?.username ? "" : previous);
+  }, [view.share]);
   return (
     <Box as="section" aria-label="Account invitations" minW={0}>
       <Flex align="center" justify="space-between" flexWrap="wrap" gap={2} mb={2}>
@@ -69,10 +75,9 @@ export function AccountInvitationsPanel({ scope }: { scope: ManagerScope }) {
       </Text>}
       <Box as="form" onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        if (username && ready && secure && clipboardWriter && !view.share) {
+        if (username && ready && secure && clipboardWriter && !view.share && !alreadyPending) {
           setConfirm(null);
           void controller.current?.issue(username, origin, "create-link");
-          setRaw("");
         }
       }}>
         <FormControl>
@@ -80,8 +85,11 @@ export function AccountInvitationsPanel({ scope }: { scope: ManagerScope }) {
           <Flex gap={2} flexWrap="wrap">
             <Input size="sm" minW="120px" flex="1" autoComplete="off" maxLength={120} value={raw}
               isDisabled={!ready || !secure || !clipboardWriter || !!view.share} onChange={e => setRaw(e.target.value)} />
-            <Button size="sm" type="submit" isDisabled={!ready || !secure || !clipboardWriter || !username || !!view.share}>Create invitation link</Button>
+            <Button size="sm" type="submit" isDisabled={!ready || !secure || !clipboardWriter || !username || !!view.share || alreadyPending}>Create invitation link</Button>
           </Flex>
+          {alreadyPending && <FormHelperText fontSize="xs" color="ink.muted" mt={1}>
+            The current list has a pending invitation for this username. Refresh to check its status, or explicitly revoke it before creating a new link.
+          </FormHelperText>}
           {username && username !== raw && <Text mt={1} fontSize="xs" color="ink.muted">Login username: {username}</Text>}
         </FormControl>
       </Box>
