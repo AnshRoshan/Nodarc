@@ -14,9 +14,9 @@ const result = await build({
   absWorkingDir: root, entryPoints: ["tests/fixtures/workspace-file-refresh.jsx"],
   bundle: true, write: false, jsx: "automatic", target: "es2022",
   nodePaths: [dirname(dirname(require.resolve("react/package.json")))],
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.NODE_ENV": '"production"', "import.meta.env.BASE_URL": '"/"' },
   plugins: [{ name: "unused-editor-engines", setup(b) {
-    b.onResolve({ filter: /^(@monaco-editor\/react|monaco-editor\/esm\/vs\/editor\/editor.api|\.\/(editorThemes|rustpad|HtmlPreview|BinaryView|Whiteboard|MarkdownPreview))$/ },
+    b.onResolve({ filter: /^(\.\/configuredMonacoEditor|\.\/(editorThemes|rustpad|HtmlPreview|BinaryView|Whiteboard|MarkdownPreview))$/ },
       args => ({ path: args.path, namespace: "stub" }));
     b.onLoad({ filter: /.*/, namespace: "stub" }, ({ path }) => ({
       contents: path === "./editorThemes" ? 'export const EDITOR_THEMES=[], SWATCHES={}, useEditorThemeId=()=>["default"], registerThemes=()=>{}, resolveMonacoTheme=()=>"vs"'
