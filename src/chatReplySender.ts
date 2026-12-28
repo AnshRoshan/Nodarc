@@ -1,5 +1,5 @@
 // Explicit ordinary reply creation, not a new channel or quote copy.
-const MAX_TEXT_BYTES = 8000;
+import { assessChatBody } from "./chatMessageBudget.ts";
 const MAX_ENVELOPE_BYTES = 32 * 1024;
 const encoder = new TextEncoder();
 export type ChatReplyScope = {
@@ -40,12 +40,11 @@ function validScope(scope: ChatReplyScope): boolean {
  * Markdown are ordinary user text; the sender never adds quoted parent text. */
 export function admittedReplyText(raw: string): string | null {
   if (typeof raw !== "string") return null;
-  const text = raw.replace(/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
-  if (!text || encoder.encode(text).length > MAX_TEXT_BYTES ||
-      Array.from(text).some((c) => c.length === 1 && /[\ud800-\udfff]/.test(c))) return null;
-  return text;
+  const budget = assessChatBody(raw);
+  return budget.status === "ready" ? budget.text : null;
 }
-function payloadFor(scope: ChatReplyScope, parentId: number, text: string): ReplyPayload | null {
+
+function payloadFor(scope: { orgId: number; target: { kind: "group" | "dm" } }, parentId: number, text: string): ReplyPayload | null {
   if (!positive(parentId) || admittedReplyText(text) !== text) return null;
   const body: ReplyPayload = { parent_id: parentId, body: text,
     ...(scope.target.kind === "dm" ? { org: scope.orgId } : {}) };
@@ -55,6 +54,11 @@ function payloadFor(scope: ChatReplyScope, parentId: number, text: string): Repl
   const plainBytes = encoder.encode(JSON.stringify(body)).length;
   const envelopeBytes = JSON.stringify({ iv: "", ct: "" }).length + 16 + 4 * Math.ceil((plainBytes + 16) / 3);
   return envelopeBytes <= MAX_ENVELOPE_BYTES ? body : null;
+}
+
+// Replies have a smaller encrypted request limit than ordinary message text.
+export function replyBodyFitsWire(kind: "group" | "dm", orgId: number, parentId: number, text: string): boolean {
+  return payloadFor({ orgId, target: { kind } }, parentId, text) !== null;
 }
 
 /** Optional parent metadata from already authorized normal chat/history rows.
