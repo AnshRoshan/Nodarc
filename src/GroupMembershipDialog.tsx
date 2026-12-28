@@ -123,9 +123,9 @@ export default function GroupMembershipDialog({
       const message = error instanceof Error ? error.message : "Membership could not be confirmed.";
       setNotice(message);
       // Re-resolve access and authoritative membership. Do not retry the write.
-      // A lost actor may also prevent the refresh; retain the selected batch's
+      // A lost actor may also prevent the refresh; retain the reviewed batch's
       // partial-operation notice instead of replacing it with only the read error.
-      await refresh(controller, true, action.kind === "add_selected" ? message : undefined);
+      await refresh(controller, true, isBulkEnrollment(action) ? message : undefined);
     } finally {
       if (current()) {
         locked.current = false;

@@ -29,22 +29,24 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
   const origin = "https://team.example.invalid", errors = [], changes = [];
   const people = ["manager", "amy", "alex"].map((login, i) => ({
-    id: i + 1, name: i ? "Alex" : "Owner", email: login + "@example.invalid", role: "user",
+    id: i + 1, name: i ? "Alex" : "Owner", email: login + "@example.invalid", role: i === 2 ? "admin" : "user",
   }));
   const group = { id: 7, org_id: 5, scope: "group", name: "Team", created_by: 1 }, enrolled = [1];
+  let actor = people[0], switchAfterFirst = false;
   page.on("pageerror", e => errors.push(e.message));
   await page.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
     if (url.origin !== origin) throw new Error("Unexpected external request");
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><div id="root"></div>' });
     if (req.method() === "GET") {
-      if (url.pathname === "/api/me") return route.fulfill({ json: people[0] });
+      if (url.pathname === "/api/me") return route.fulfill({ json: actor });
       if (url.pathname === "/api/org") return route.fulfill({ json: { org: { id: 5 }, groups: [group], members: people, workspaces: [], isOwner: false } });
       if (url.pathname === "/api/groups/7") return route.fulfill({ json: { group, member_ids: enrolled, workspaces: [] } });
       if (url.pathname === "/api/groups/7/audience") return route.fulfill({ status: 503 });
     }
     if (url.pathname === "/api/groups/7/members" && req.method() === "POST") {
       const { user_id } = req.postDataJSON(); changes.push(user_id); enrolled.push(user_id);
+      if (switchAfterFirst) { switchAfterFirst = false; actor = people[2]; }
       return route.fulfill({ json: { ok: true } });
     }
     throw new Error("Unexpected fixture request: " + req.method() + " " + url.pathname);
@@ -61,7 +63,20 @@ try {
   await open.press("Enter"); await list.waitFor(); people[2].name = "Renamed";
   await commit.press("Enter"); await page.getByText("Membership changed. Refresh and confirm again.").waitFor();
   await open.press("Enter"); assert.match(await list.textContent(), /Renamed \(alex@example.invalid\)/); assert.deepEqual(changes, []);
+  // A different enrolled or not-enrolled org administrator may still be
+  // authorized by the server. The old owner's reviewed batch must stop.
+  switchAfterFirst = true; await commit.press("Enter");
+  await page.getByText("Some additions may have completed. Refresh membership before trying again. Group access is unavailable.", { exact: true }).waitFor();
+  assert.deepEqual(changes, [2]); assert.deepEqual(enrolled, [1, 2]);
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await retry.click(); await page.getByText("Group access is unavailable.", { exact: true }).waitFor();
+  assert.deepEqual(changes, [2]);
+  actor = people[0]; await retry.click();
+  const remaining = page.getByRole("button", { name: "Add everyone (1 left)", exact: true });
+  await remaining.waitFor(); assert.deepEqual(changes, [2]);
+  await remaining.press("Enter"); await list.waitFor();
+  assert.deepEqual(await list.getByRole("listitem").allTextContents(), ["Renamed (alex@example.invalid)"]);
   await commit.press("Enter"); await page.getByText("Members added.", { exact: true }).waitFor();
-  assert.deepEqual(changes, [2, 3]); assert.deepEqual(errors, []);
-  console.log("PASS: mobile keyboard review, exact accounts, cancel, stale labels and explicit confirmation.");
+  assert.deepEqual(changes, [2, 3]); assert.deepEqual(enrolled, [1, 2, 3]); assert.deepEqual(errors, []);
+  console.log("PASS: mobile keyboard review, exact accounts, cancel, stale labels, session-switch stop and explicit remaining-account review.");
 } finally { await browser.close(); }
