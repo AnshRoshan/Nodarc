@@ -15,6 +15,7 @@ mod dm_transfer;
 mod file_links;
 mod group_audience;
 mod group_pins;
+mod group_purpose;
 mod polls;
 mod chat_attachments;
 mod workspace_ownership;
@@ -495,6 +496,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
     let file_link_routes = file_links::routes(db.clone());
     let audience_routes = group_audience::routes(db.clone());
     let pin_routes = group_pins::routes(db.clone());
+    let purpose_routes = group_purpose::routes(db.clone());
     let reaction_page_routes = reaction_pages::routes(db.clone());
     let workspace_ownership_routes = workspace_ownership::routes(db.clone());
     let get_org = warp::path!("org")
@@ -996,7 +998,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
         .or(attachment_routes)
         .boxed();
 
-    workspace_routes.or(chat_routes).or(agent_routes).or(poll_routes).or(history_routes).or(transfer_routes).or(search_routes).or(file_link_routes).or(workspace_ownership_routes).or(reply_routes).or(audience_routes).or(pin_routes)
+    workspace_routes.or(chat_routes).or(agent_routes).or(poll_routes).or(history_routes).or(transfer_routes).or(search_routes).or(file_link_routes).or(workspace_ownership_routes).or(reply_routes).or(audience_routes).or(pin_routes).or(purpose_routes)
 }
 
 async fn get_org(user: User, db: Database, q: OrgQuery) -> Result<impl Reply, Rejection> {
@@ -2771,7 +2773,7 @@ async fn admin_export_all(user: User, db: Database) -> Result<impl Reply, Reject
         }
     };
     let manifest = json!({
-        "cortex_export": group_pins::archive_version(&tables_obj),
+        "cortex_export": group_purpose::archive_version(&tables_obj),
         "scope": "instance",
         "exported_at": now_secs(),
         "tables": serde_json::Value::Object(tables_obj),
@@ -2840,7 +2842,7 @@ async fn admin_export_org(
         }
     };
     let manifest = json!({
-        "cortex_export": group_pins::archive_version(&tables_obj),
+        "cortex_export": group_purpose::archive_version(&tables_obj),
         "scope": "org",
         "org_id": org_id,
         "exported_at": now_secs(),
@@ -2890,7 +2892,7 @@ async fn admin_import_all(
             return Ok(err(StatusCode::BAD_REQUEST, "not a valid export archive"));
         }
     };
-    let manifest: serde_json::Value = match archive
+    let mut manifest: serde_json::Value = match archive
         .by_name("manifest.json")
         .ok()
         .map(|f| serde_json::from_reader(std::io::Read::take(f, 512 * 1024 * 1024)))
@@ -2900,7 +2902,7 @@ async fn admin_import_all(
             return Ok(err(StatusCode::BAD_REQUEST, "missing manifest.json"));
         }
     };
-    if !group_pins::valid_archive_tables(&manifest) {
+    if !group_purpose::valid_archive_tables(&mut manifest) {
         return Ok(err(StatusCode::BAD_REQUEST, "unrecognized or incomplete export format"));
     }
     // Serialize authorization, the scoped archive guard and destructive work.
