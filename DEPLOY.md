@@ -2,6 +2,14 @@
 
 > For a private local install, use the [first-run instructions](README.md#configure)
 > and build from this checkout. This guide covers HTTPS and existing data volumes.
+>
+> For the documented plain-HTTP installations and restore rehearsals that
+> publish a loopback host port, use Docker Engine server **28 or newer** with
+> the default bridge networking. Check the server version with
+> `docker version --format '{{.Server.Version}}'`. Older engines can expose
+> localhost-published ports to machines on the same layer-2 network segment
+> (see [Docker's port-publishing warning](https://docs.docker.com/engine/network/port-publishing/)).
+> Do not use these private HTTP examples on an older Engine.
 
 The production Compose stack runs Nodarc (SQLite) and a separate Caddy
 proxy, which reaches Nodarc at `nodarc-app:3030` on the private Compose network. The
@@ -537,24 +545,42 @@ companions while running; the app runs as **uid 1000**.
 
 ## Fresh box, from zero
 
-```sh
-# swap (optional; not needed since we only pull, never build)
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
-sudo mkswap /swapfile && sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+Install Docker, if it is not already installed:
 
-# docker
+```sh
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker $USER   # log out/in
+```
 
-# First run only: perform README → Configure in this Bash shell.
-# Use a Docker-authorized shell; pass the exported variable by name.
+A fresh Docker host has no Nodarc image yet. Obtain one reviewed Linux/amd64
+image locally before starting the container. Choose one of these paths:
+
+- [Build from the reviewed source](README.md#run-it-self-hosted) on this host
+  and record the resulting `IMAGE_TO_RUN` local image ID.
+- On a small host, [load a reviewed image without a registry](#install-a-reviewed-image-on-a-small-host-without-a-registry)
+  and record the verified `EXPECTED_IMAGE_ID`.
+- Only when a public release is verified, follow the
+  [published-image instructions](README.md#run-it-self-hosted) to pull its
+  exact digest and record the resulting `IMAGE_TO_RUN` local image ID.
+
+Continue only after that path succeeds. In a Docker-authorized Bash shell,
+set `IMAGE_ID` to the recorded local image ID and configure the first owner
+password as described in [Configure](README.md#configure). The command checks
+that the exact image and platform are present before using them. It uses a
+fresh container name and data volume; for existing data follow the upgrade
+and backup instructions instead.
+
+```bash
+# Replace with the verified local image ID recorded above.
+IMAGE_ID='sha256:REPLACE_WITH_VERIFIED_LOCAL_IMAGE_ID'
 # DOMAIN's A record must point here; security group open on 80+443.
-docker run -d --name nodarc --pull=never -p 80:80 -p 443:443 \
-  -e ADMIN_USERNAME -e ADMIN_PASSWORD -e DOMAIN=your-domain.example \
-  -v nodarc-data:/data \
-  --restart unless-stopped \
-  nodarc:local
+: "${ADMIN_PASSWORD:?export the first owner password before starting}" &&
+  IMAGE_INFO=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$IMAGE_ID") &&
+  test "$IMAGE_INFO" = "$IMAGE_ID linux/amd64" &&
+  docker run -d --name nodarc --pull=never -p 80:80 -p 443:443 \
+    -e ADMIN_USERNAME -e ADMIN_PASSWORD -e DOMAIN=your-domain.example \
+    -v nodarc-data:/data \
+    --restart unless-stopped "$IMAGE_ID"
 ```
 
 ## Deploy / update (after CI is green on `main`)
@@ -593,6 +619,11 @@ An image alone is not a database rollback; keep the matching pre-upgrade data
 backup. Do not automatically prune the previous image or the data volume.
 
 ## Backup & restore (WAL-safe)
+
+A private HTTP restore rehearsal using a published loopback port below requires
+Docker Engine server 28 or newer with default bridge networking (see the
+prerequisite at the top of this guide). Do not run these HTTP examples on an older
+Engine.
 
 **Never copy a running SQLite database or combine old control data with newer
 objects or tenant databases.** Use the owner console's **Data → Export
