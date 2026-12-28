@@ -1,9 +1,9 @@
-import { IconType } from "react-icons";
+import type { IconType } from "react-icons";
 import {
   SiC,
   SiClojure,
   SiCplusplus,
-  SiCss3,
+  SiCss,
   SiDart,
   SiDocker,
   SiElixir,
@@ -67,7 +67,7 @@ const MAP: Record<string, IconSpec> = {
   php: { icon: SiPhp, color: "#8892bf" },
   html: { icon: SiHtml5, color: "#e34f26" },
   htm: { icon: SiHtml5, color: "#e34f26" },
-  css: { icon: SiCss3, color: "#2965f1" },
+  css: { icon: SiCss, color: "#2965f1" },
   scss: { icon: SiSass, color: "#cc6699" },
   sass: { icon: SiSass, color: "#cc6699" },
   vue: { icon: SiVuedotjs, color: "#42b883" },
@@ -192,9 +192,9 @@ const NAMES: Record<string, IconSpec> = {
 /** Material-icon-theme style: a colored logo per file type. */
 export function fileIcon(path: string): IconSpec {
   const name = (path.split("/").pop() ?? "").toLowerCase();
-  if (NAMES[name]) return NAMES[name];
+  if (Object.prototype.hasOwnProperty.call(NAMES, name)) return NAMES[name];
   const ext = name.includes(".") ? name.split(".").pop()! : "";
-  return MAP[ext] ?? { icon: VscFile, color: "#8b8b93" };
+  return Object.prototype.hasOwnProperty.call(MAP, ext) ? MAP[ext] : { icon: VscFile, color: "#8b8b93" };
 }
 
 // Folders stay folder-shaped; well-known names just get a distinct tint.
@@ -233,5 +233,7 @@ const FOLDER_COLORS: Record<string, string> = {
 
 /** Folder-shaped icon, tinted by well-known name (else default amber). */
 export function folderIcon(name: string): IconSpec {
-  return { icon: VscFolder, color: FOLDER_COLORS[name.toLowerCase()] ?? "#c6923e" };
+  const key = name.toLowerCase();
+  const color = Object.prototype.hasOwnProperty.call(FOLDER_COLORS, key) ? FOLDER_COLORS[key] : "#c6923e";
+  return { icon: VscFolder, color };
 }
