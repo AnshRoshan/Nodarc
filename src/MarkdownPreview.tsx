@@ -14,6 +14,8 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import { VscCheck, VscCopy } from "react-icons/vsc";
@@ -23,71 +25,58 @@ import remarkGfm from "remark-gfm";
 import * as api from "./api";
 import { workspaceLinkTarget } from "./workspaceLinkTarget";
 
-type Heading = { level: number; text: string; id: string; line: number };
+import { buildMarkdownOutline, headingFragment, type OutlineEntry } from "./markdownOutline";
 
-function slug(value: string) {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9\s-]/g, "")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-");
-}
-
-function headingsFromMarkdown(markdown: string): Heading[] {
-  const headings: Heading[] = [];
-  const counts = new Map<string, number>();
-  const lines = markdown.split("\n");
-  let fence: { marker: "`" | "~"; length: number } | null = null;
-  const add = (level: number, source: string, line: number) => {
-    const text = source
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[*_`~\[\]]/g, "")
-      .trim();
-    const base = slug(text) || "section";
-    const count = counts.get(base) ?? 0;
-    counts.set(base, count + 1);
-    headings.push({
-      level,
-      text,
-      id: count ? `${base}-${count + 1}` : base,
-      line,
-    });
-  };
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0] as "`" | "~";
-      if (!fence) fence = { marker, length: fenceMatch[1].length };
-      else if (fence.marker === marker && fenceMatch[1].length >= fence.length)
-        fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const atx = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*?)\s*#*\s*$/.exec(line);
-    if (atx) {
-      add(atx[1].length, atx[2], index + 1);
-      continue;
-    }
-    if (line.trim() && index + 1 < lines.length) {
-      const setext = /^\s*(=+|-+)\s*$/.exec(lines[index + 1]);
-      if (setext) add(setext[1][0] === "=" ? 1 : 2, line, index + 1);
-    }
-  }
-  return headings;
-}
-
-function childText(children: ReactNode): string {
-  if (typeof children === "string" || typeof children === "number")
-    return String(children);
-  if (Array.isArray(children)) return children.map(childText).join("");
-  if (children && typeof children === "object" && "props" in children) {
-    return childText(
-      (children as { props: { children?: ReactNode } }).props.children,
+// React IDs are unique across the mounted preview instances. The DOM IDs are
+// internal locators, not the document's user-visible fragment aliases.
+function previewHeading(level: 1 | 2 | 3 | 4 | 5 | 6) {
+  return function PreviewHeading({ children }: { children?: ReactNode }) {
+    const id = useId();
+    return (
+      <Box
+        as={`h${level}`}
+        id={`md-heading-${id}`}
+        data-markdown-heading={level}
+        tabIndex={-1}
+        _focusVisible={{ outline: "2px solid", outlineColor: "brand.400", outlineOffset: "2px" }}
+      >
+        {children}
+      </Box>
     );
-  }
-  return "";
+  };
+}
+
+const previewHeadings = {
+  h1: previewHeading(1),
+  h2: previewHeading(2),
+  h3: previewHeading(3),
+  h4: previewHeading(4),
+  h5: previewHeading(5),
+  h6: previewHeading(6),
+};
+const HEADING_SELECTOR = "[data-markdown-heading]";
+
+function OutlineLinks({ outline, jump }: { outline: OutlineEntry[]; jump: (id: string) => boolean }) {
+  return <>{outline.map(item => (
+    <Box
+      as="button"
+      type="button"
+      key={item.id}
+      display="block"
+      w="full"
+      py={1}
+      pl={(item.level - 1) * 3}
+      fontSize="12px"
+      lineHeight={1.45}
+      textAlign="left"
+      color="ink.muted"
+      _hover={{ color: "ink.base" }}
+      _focusVisible={{ outline: "2px solid", outlineColor: "brand.400", outlineOffset: "-2px" }}
+      onClick={() => jump(item.id)}
+    >
+      {item.text}
+    </Box>
+  ))}</>;
 }
 
 function Mermaid({ code, dark }: { code: string; dark: boolean }) {
@@ -292,49 +281,102 @@ function MarkdownPreview({
 }) {
   const { colorMode } = useColorMode();
   const deferredText = useDeferredValue(text);
-  const headings = headingsFromMarkdown(deferredText);
+  const scrollBox = useRef<HTMLDivElement>(null);
+  const article = useRef<HTMLElement>(null);
+  const [outline, setOutline] = useState<OutlineEntry[]>([]);
 
-  const heading = (level: 1 | 2 | 3 | 4 | 5 | 6) => {
-    return ({
-      node,
-      children,
-    }: {
-      node?: { position?: { start?: { line?: number } } };
-      children?: ReactNode;
-    }) => {
-      const line = node?.position?.start?.line ?? 0;
-      const id =
-        headings.find((item) => item.line === line)?.id ??
-        (slug(childText(children)) || "section");
-      return (
-        <Box as={`h${level}`} id={id}>
-          {children}
-        </Box>
-      );
-    };
-  };
+  // Read the headings actually rendered by the Markdown parser. This avoids
+  // phantom entries from fences and includes nested or setext headings.
+  useLayoutEffect(() => {
+    const next = buildMarkdownOutline(Array.from(
+      article.current?.querySelectorAll<HTMLElement>(HEADING_SELECTOR) ?? [],
+      element => ({
+        id: element.id,
+        level: Number(element.getAttribute("data-markdown-heading")),
+        text: element.textContent?.trim() || "Heading",
+      }),
+    ));
+    setOutline(previous => previous.length === next.length &&
+      previous.every((item, i) =>
+        item.id === next[i].id && item.level === next[i].level &&
+        item.text === next[i].text && item.alias === next[i].alias,
+      ) ? previous : next);
+  }, [deferredText]);
+
+  function jumpToHeading(id: string): boolean {
+    const target = Array.from(article.current?.querySelectorAll<HTMLElement>(HEADING_SELECTOR) ?? [])
+      .find(element => element.id === id);
+    const scroller = scrollBox.current;
+    if (!target || !scroller) return false;
+    // Only scroll this preview, not the other split pane or the app route.
+    scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8;
+    target.focus({ preventScroll: true });
+    return true;
+  }
 
   return (
     <Box
+      ref={scrollBox}
       flex={1}
       minH={0}
+      minW={0}
       overflowY="auto"
       bg="surface.bg"
       color="ink.base"
       px={{ base: 3, md: 5 }}
       py={{ base: 4, md: 5 }}
+      sx={{
+        containerType: "inline-size",
+        "& .md-outline-wide": { display: "none" },
+        "& .md-outline-compact": { display: "block" },
+        "& .md-preview-layout": { flexDirection: "column", gap: 3 },
+        "@container (min-width: 860px)": {
+          "& .md-outline-wide": { display: "block" },
+          "& .md-outline-compact": { display: "none" },
+          "& .md-preview-layout": { flexDirection: "row", gap: 8 },
+        },
+      }}
     >
-      <Flex w="100%" align="flex-start" gap={{ base: 0, xl: 8 }}>
-        <Box as="article" minW={0} flex={1} sx={previewSx} fontSize="15px">
+      <Flex className="md-preview-layout" w="100%" align="flex-start">
+        {outline.length >= 2 && <>
+          <Box as="details" className="md-outline-compact" w="full">
+            <Box as="summary" cursor="pointer" color="ink.muted" fontSize="sm" fontWeight={600}>
+              On this page ({outline.length})
+            </Box>
+            <Box as="nav" aria-label="On this page" maxH="min(40vh, 240px)" overflowY="auto">
+              <OutlineLinks outline={outline} jump={jumpToHeading} />
+            </Box>
+          </Box>
+          <Box
+            as="nav"
+            className="md-outline-wide"
+            aria-label="On this page"
+            order={1}
+            position="sticky"
+            top={4}
+            w="190px"
+            maxH="calc(100vh - 160px)"
+            overflowY="auto"
+            flexShrink={0}
+          >
+            <Text
+              fontSize="11px"
+              fontWeight={700}
+              color="ink.subtle"
+              mb={2}
+              textTransform="uppercase"
+              letterSpacing="0.06em"
+            >
+              On this page
+            </Text>
+            <OutlineLinks outline={outline} jump={jumpToHeading} />
+          </Box>
+        </>}
+        <Box ref={article} as="article" minW={0} flex={1} sx={previewSx} fontSize="15px" w="full">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
-              h1: heading(1),
-              h2: heading(2),
-              h3: heading(3),
-              h4: heading(4),
-              h5: heading(5),
-              h6: heading(6),
+              ...previewHeadings,
               pre({ children }) {
                 return <>{children}</>;
               },
@@ -381,10 +423,9 @@ function MarkdownPreview({
                     rel={external ? "noreferrer" : undefined}
                     {...props}
                     onClick={(event) => {
-                      // Suffixes and modified clicks keep their native link behavior.
+                      // Modified clicks and other native URL behaviors retain
+                      // their existing semantics, including stable links.
                       if (
-                        !link ||
-                        link.suffix ||
                         event.defaultPrevented ||
                         event.button !== 0 ||
                         event.altKey ||
@@ -392,6 +433,14 @@ function MarkdownPreview({
                         event.metaKey ||
                         event.shiftKey
                       ) return;
+                      const anchor = headingFragment(href);
+                      const local = anchor === null ? undefined : outline.find(item => item.alias === anchor);
+                      if (local && jumpToHeading(local.id)) {
+                        event.preventDefault();
+                        return;
+                      }
+                      // Suffixes and external links keep their native behavior.
+                      if (!link || link.suffix) return;
                       event.preventDefault();
                       onOpenFile(link.file.id);
                     }}
@@ -416,46 +465,6 @@ function MarkdownPreview({
             {deferredText || "*Nothing to preview yet.*"}
           </ReactMarkdown>
         </Box>
-        {headings.length >= 2 && (
-          <Box
-            as="nav"
-            aria-label="On this page"
-            display={{ base: "none", xl: "block" }}
-            position="sticky"
-            top={4}
-            w="190px"
-            maxH="calc(100vh - 160px)"
-            overflowY="auto"
-            flexShrink={0}
-          >
-            <Text
-              fontSize="11px"
-              fontWeight={700}
-              color="ink.subtle"
-              mb={2}
-              textTransform="uppercase"
-              letterSpacing="0.06em"
-            >
-              On this page
-            </Text>
-            {headings.map((item) => (
-              <Box
-                as="a"
-                key={item.id}
-                href={`#${item.id}`}
-                display="block"
-                py={1}
-                pl={(item.level - 1) * 3}
-                fontSize="12px"
-                lineHeight={1.45}
-                color="ink.muted"
-                _hover={{ color: "ink.base" }}
-              >
-                {item.text}
-              </Box>
-            ))}
-          </Box>
-        )}
       </Flex>
     </Box>
   );
