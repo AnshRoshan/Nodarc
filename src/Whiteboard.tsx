@@ -21,6 +21,7 @@ import { VscError, VscRefresh } from "react-icons/vsc";
 
 import * as api from "./api";
 import { BoardUnavailableError, requireBoardAccess } from "./boardAccess";
+import { readBoardSceneShape } from "./boardSceneShape";
 import BoardCollab, { type BoardCollaborator } from "./boardCollab";
 
 // Excalidraw ships as a large JS bundle, so load the component only when a
@@ -50,33 +51,7 @@ type BoardScene = {
 };
 
 function parseScene(value: unknown): BoardScene {
-  let parsed: unknown = value;
-  if (typeof parsed === "string") {
-    parsed = parsed.trim() ? JSON.parse(parsed) : {};
-  }
-  // Older clients JSON-encoded an already serialized scene before uploading.
-  // Decode that legacy wrapper instead of declaring an otherwise valid board
-  // corrupt. Limit the depth so malformed recursive input fails normally.
-  for (let depth = 0; depth < 2 && typeof parsed === "string"; depth += 1) {
-    parsed = JSON.parse(parsed);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("invalid board scene");
-  }
-  const data = parsed as Record<string, unknown>;
-  return {
-    elements: (Array.isArray(data.elements)
-      ? data.elements
-      : []) as BoardScene["elements"],
-    appState:
-      data.appState && typeof data.appState === "object"
-        ? (data.appState as BoardScene["appState"])
-        : {},
-    files:
-      data.files && typeof data.files === "object"
-        ? (data.files as BoardScene["files"])
-        : {},
-  };
+  return readBoardSceneShape(value) as BoardScene;
 }
 
 async function serializeScene(scene: BoardScene) {
@@ -244,7 +219,7 @@ function BoardSession({ file, onDenied }: { file: api.FileRow; onDenied: () => v
           lastServerRevision.current = snapshot.revision;
           setScene(loaded);
         } catch {
-          setLoadError("This board's scene data is corrupted.");
+          setLoadError("This board could not be opened because its scene data is invalid. The shared file was not changed.");
         }
       },
       (error) => {
