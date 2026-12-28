@@ -201,42 +201,45 @@ test("selected batch stops at its first unconfirmed addition; no replay or later
   assert.deepEqual(mutations,[3,4]);
 });
 
-test("selected enrollment rechecks the live actor after current roster proof", async () => {
-  const f=fixture(),before=await readMembership(f.scope,f.abort.signal,f.send);
-  let reads=0;
-  const send=async (path,opts)=>{
-    if(path==="/api/me"&&++reads===2) return new Response(JSON.stringify(member(2)));
-    return f.send(path,opts);
-  };
-  await assert.rejects(changeMembership(f.scope,before,{kind:"add_selected",expectedOwnerId:1,memberIds:[3]},f.abort.signal,send),
-    /signed-in account changed/);
-  assert.equal(f.calls.filter(c=>c.method==="POST").length,0);
-});
+for (const kind of ["add_all","add_selected"]) {
+  test(`${kind} enrollment rechecks the live actor after current roster proof`, async () => {
+    const f=fixture(),before=await readMembership(f.scope,f.abort.signal,f.send);
+    let reads=0;
+    const send=async (path,opts)=>{
+      if(path==="/api/me"&&++reads===2) return new Response(JSON.stringify(member(4,"admin")));
+      return f.send(path,opts);
+    };
+    await assert.rejects(changeMembership(f.scope,before,{kind,expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,send),
+      /signed-in account changed/);
+    assert.equal(f.calls.filter(c=>c.method==="POST").length,0);
+  });
 
-test("selected batch stops after the first addition if another eligible manager signs in", async () => {
-  const f=fixture();f.roster.push(member(5),member(6),member(7,"admin"));
-  const before=await readMembership(f.scope,f.abort.signal,f.send);
-  const send=async(path,opts)=>{
-    const response=await f.send(path,opts);
-    if(opts.method==="POST"){
-      f.state.actor=7;f.state.role="admin"; // same org, independent group-management authority
-    }
-    return response;
-  };
-  await assert.rejects(changeMembership(f.scope,before,{kind:"add_selected",expectedOwnerId:1,memberIds:[3,5,6]},f.abort.signal,send),
-    /Some additions may have completed/);
-  assert.deepEqual(f.calls.filter(c=>c.method==="POST").map(c=>JSON.parse(c.body).user_id),[3]);
-});
+  test(`${kind} batch stops after the first addition if another eligible manager signs in`, async () => {
+    const f=fixture();f.roster.push(member(5),member(6),member(7,"admin"));
+    const before=await readMembership(f.scope,f.abort.signal,f.send);
+    const ids=kind==="add_all"?[3,4,5,6,7]:[3,5,6];
+    const send=async(path,opts)=>{
+      const response=await f.send(path,opts);
+      if(opts.method==="POST"){
+        f.state.actor=7;f.state.role="admin"; // same org, independent group-management authority
+      }
+      return response;
+    };
+    await assert.rejects(changeMembership(f.scope,before,{kind,expectedOwnerId:1,memberIds:ids},f.abort.signal,send),
+      /Some additions may have completed/);
+    assert.deepEqual(f.calls.filter(c=>c.method==="POST").map(c=>JSON.parse(c.body).user_id),[3]);
+  });
 
-test("aborting a non-cooperative later actor read cannot dispatch another selected addition", async () => {
-  const f=fixture(),before=await readMembership(f.scope,f.abort.signal,f.send);
-  let actorReads=0;
-  const send=async(path,opts)=>{
-    const response=await f.send(path,opts);
-    if(path==="/api/me"&&++actorReads===3) f.abort.abort();
-    return response;
-  };
-  await assert.rejects(changeMembership(f.scope,before,{kind:"add_selected",expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,send),
-    /Some additions may have completed/);
-  assert.deepEqual(f.calls.filter(c=>c.method==="POST").map(c=>JSON.parse(c.body).user_id),[3]);
-});
+  test(`${kind} batch cannot dispatch another addition after aborting a non-cooperative later actor read`, async () => {
+    const f=fixture(),before=await readMembership(f.scope,f.abort.signal,f.send);
+    let actorReads=0;
+    const send=async(path,opts)=>{
+      const response=await f.send(path,opts);
+      if(path==="/api/me"&&++actorReads===3) f.abort.abort();
+      return response;
+    };
+    await assert.rejects(changeMembership(f.scope,before,{kind,expectedOwnerId:1,memberIds:[3,4]},f.abort.signal,send),
+      /Some additions may have completed/);
+    assert.deepEqual(f.calls.filter(c=>c.method==="POST").map(c=>JSON.parse(c.body).user_id),[3]);
+  });
+}

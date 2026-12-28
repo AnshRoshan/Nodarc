@@ -154,7 +154,7 @@ export async function changeMembership(
   if (fresh.actorId !== snapshot.actorId || !eligible(fresh, action) || !reviewedTargetMatches(snapshot, fresh, action)) {
     throw new Error("Membership changed. Refresh and confirm again.");
   }
-  async function verifySelectedActor() {
+  async function verifyBulkActor() {
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     // A different signed-in manager may still be authorized by the server.
     // Never continue this reviewed batch on that other account's session.
@@ -164,7 +164,7 @@ export async function changeMembership(
       throw new MembershipUnavailable("The signed-in account changed.");
     }
   }
-  if (action.kind === "add_selected") await verifySelectedActor();
+  if (isBulkEnrollment(action)) await verifyBulkActor();
   // A switched/closed visit must never initiate a mutation, even if a fake or
   // non-cooperative fetch adapter resolves after abort.
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -182,7 +182,7 @@ export async function changeMembership(
     try {
       let first = true;
       for (const user_id of action.memberIds) {
-        if (action.kind === "add_selected" && !first) await verifySelectedActor();
+        if (!first) await verifyBulkActor();
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
         first = false;
         const added = await membershipJson<{ ok: boolean }>(`${group}/members`, {
