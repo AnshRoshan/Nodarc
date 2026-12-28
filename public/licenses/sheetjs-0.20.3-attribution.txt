@@ -1,0 +1,11 @@
+SheetJS Community Edition 0.20.3
+Copyright (C) 2012-present SheetJS LLC
+https://sheetjs.com/
+
+Nodarc includes the unmodified SheetJS library in its bundled spreadsheet
+worker. SheetJS is licensed under the Apache License, Version 2.0. See
+sheetjs-0.20.3-LICENSE.txt for the complete upstream license and copyright
+notice. Nodarc's own MIT license does not replace this third-party license.
+
+Upstream source: https://git.sheetjs.com/SheetJS/sheetjs
+Distribution: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz

@@ -97,6 +97,8 @@ test("preflight covers Caddy and Tini/direct startup on the same exact local ima
   assert.deepEqual(probes[2].slice(0, -1), ["exec", directId, "/bin/sh", "-ec"]);
   assert.match(probes[2].at(-1), /cat \/proc\/1\/comm.*= tini/u);
   assert.match(probes[2].at(-1), /test -s \/usr\/local\/share\/licenses\/nodarc\/LICENSE/u);
+  assert.match(probes[2].at(-1), /test -s \/app\/dist\/licenses\/sheetjs-0\.20\.3-LICENSE\.txt/u);
+  assert.match(probes[2].at(-1), /test -s \/app\/dist\/licenses\/sheetjs-0\.20\.3-attribution\.txt/u);
   assert.match(probes[2].at(-1), /http:\/\/127.0.0.1:3030\/api\/ready.*= ready/u);
   assert.match(probes[2].at(-1), /http:\/\/127.0.0.1:3030\/ .*grep/u);
   assert.deepEqual(calls.filter(x => x[0] === "stop" || x[0] === "rm"), [
