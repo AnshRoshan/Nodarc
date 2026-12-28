@@ -73,7 +73,8 @@ import { sameReactionSnapshot, usesReactionPages } from "./reactionOverflowContr
 import { bindVoiceNoteExit, createVoiceNoteCapture } from "./voiceNoteCapture";
 import { useConversationTools } from "./useConversationTools";
 import { createChatReplySender } from "./chatReplyClient";
-import { replyParentId } from "./chatReplySender";
+import { replyBodyFitsWire, replyParentId } from "./chatReplySender";
+import { composeChatBody, MAX_CHAT_MESSAGE_BYTES } from "./chatMessageBudget";
 import { ChatTarget } from "./ChatChannels";
 import { makeChatMentionPlugin } from "./chatMentionRender";
 import { mentionAt, mentionChoices, replaceMention } from "./chatMentionComposer";
@@ -905,6 +906,22 @@ function ChatSession({
     { kind: "image" | "file" | "voice"; name: string; markdown: string }[]
   >([]);
 
+  const composerBudgetId = useId();
+  const composerBudgetErrorId = useId();
+  const composerBudget = useMemo(
+    () => composeChatBody(draft, pends.map(p => p.markdown)),
+    [draft, pends],
+  );
+  const replyWireInvalid = composerBudget.status === "ready" && replyId != null &&
+    !replyBodyFitsWire(target.kind, orgId, replyId, composerBudget.text);
+  const composerBudgetError = composerBudget.status === "invalid"
+    ? "The message contains invalid Unicode text. Remove or replace the invalid text."
+    : composerBudget.status === "too-large"
+      ? "Shorten the message or remove an attachment reference before sending."
+      : replyWireInvalid
+        ? "This reply is too large after JSON escaping. Shorten it before sending."
+        : "";
+
   // End the session synchronously at the commit boundary. Already-started
   // server writes may finish in their original conversation, but none of
   // their continuations may mutate another session or start another upload.
@@ -1182,9 +1199,11 @@ function ChatSession({
   }
 
   async function send() {
-    const attText = pends.map((p) => p.markdown).join("\n");
-    const text = [draft.trim(), attText].filter(Boolean).join("\n");
-    if (attachmentBatch.busy || uploadStep || !active.current || directTransferVisible.current || !text ||
+    const budget = composeChatBody(draftValue.current, pends.map(p => p.markdown));
+    if (budget.status !== "ready" ||
+        (replyId != null && !replyBodyFitsWire(target.kind, orgId, replyId, budget.text))) return;
+    const text = budget.text;
+    if (attachmentBatch.busy || uploadStep || !active.current || directTransferVisible.current ||
         messageDelivery.phase !== "ready" || editDelivery.phase !== "ready" || sendingRef.current || refreshingReplyRef.current || !canSend || replyUncertain) return;
     sendingRef.current = true;
     // The dispatch is deliberate. Do this before awaiting I/O so a pane
@@ -2623,6 +2642,8 @@ function ChatSession({
             <Textarea
               ref={inputRef}
               value={draft}
+              aria-describedby={composerBudgetError ? `${composerBudgetId} ${composerBudgetErrorId}` : composerBudgetId}
+              isInvalid={!!composerBudgetError}
               aria-autocomplete="list"
               aria-haspopup="listbox"
               aria-controls={activeIndex >= 0 ? mentionMenuId : undefined}
@@ -2657,7 +2678,7 @@ function ChatSession({
               fontSize="sm"
             />
             {/* Teaches the send key once, then gets out of the way. */}
-            {!prefs.enterToSend && !draft.trim() && editing == null && (
+            {!prefs.enterToSend && composerBudget.status === "empty" && editing == null && (
               <Box flexShrink={0} mr={1}>
                 <KeyHint keys={["Ctrl", "↵"]} />
               </Box>
@@ -2700,11 +2721,20 @@ function ChatSession({
               alignSelf="flex-end"
               mb="3px"
               isLoading={sending}
-              // Attachments alone (no typed text) are a valid message — only
-              // disable when there's neither text nor staged attachments.
-              isDisabled={!!uploadStep || (!draft.trim() && pends.length === 0) || !canSend || messageLocked || replyUncertain ||
+              // Attachments alone are valid; assess the actual Markdown body
+              // before sending rather than the visible text field in isolation.
+              isDisabled={!!uploadStep || composerBudget.status !== "ready" || replyWireInvalid || !canSend || messageLocked || replyUncertain ||
                 (editing != null && (!timelineIds.has(editing) || deleteLocked || clearLocked))}
             />
+          </Flex>
+        )}
+        {!recording && (
+          <Flex gap={2} align="baseline" justify="space-between" flexWrap="wrap" mt={1} px={1}>
+            <Text id={composerBudgetId} fontSize="xs" color={composerBudgetError ? "state.bad" : "ink.muted"}>
+              {composerBudget.bytes === null ? "Invalid Unicode · max " : `${composerBudget.bytes.toLocaleString()} / `}
+              {MAX_CHAT_MESSAGE_BYTES.toLocaleString()} UTF-8 bytes{pends.length > 0 ? " (including attachment links)" : ""}
+            </Text>
+            {composerBudgetError && <Text id={composerBudgetErrorId} role="status" fontSize="xs" color="state.bad">{composerBudgetError}</Text>}
           </Flex>
         )}
       </Box>
