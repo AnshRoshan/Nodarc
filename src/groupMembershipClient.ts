@@ -15,11 +15,17 @@ export type MembershipSnapshot = {
   canLeave: boolean;
 };
 
+export type BulkMembershipAction = { kind: "add_all" | "add_selected"; expectedOwnerId: number; memberIds: number[] };
+
 export type MembershipAction =
   | { kind: "transfer"; expectedOwnerId: number; memberId: number }
   | { kind: "leave"; expectedOwnerId: number }
   | { kind: "add" | "remove"; expectedOwnerId: number; memberId: number }
-  | { kind: "add_all"; expectedOwnerId: number; memberIds: number[] };
+  | BulkMembershipAction;
+
+export function isBulkEnrollment(action: MembershipAction | null): action is BulkMembershipAction {
+  return action?.kind === "add_all" || action?.kind === "add_selected";
+}
 
 export class MembershipUnavailable extends Error {
   readonly groupAccessLost: boolean;
@@ -85,16 +91,25 @@ export async function readMembership(
   };
 }
 
+// Selection deliberately matches the existing per-account Add affordance:
+// no owner, viewer, already-enrolled account or cross-roster ID.
+export function selectableEnrollmentIds(snapshot: MembershipSnapshot): Set<number> {
+  if (!snapshot.canManage) return new Set<number>();
+  const enrolled = new Set(snapshot.detail.member_ids);
+  return new Set(snapshot.roster.filter(m => m.id !== snapshot.detail.group.created_by &&
+    m.id !== snapshot.actorId && !enrolled.has(m.id) && (m.role === "user" || m.role === "admin")).map(m => m.id));
+}
 export function eligible(snapshot: MembershipSnapshot, action: MembershipAction): boolean {
   if (snapshot.detail.group.created_by !== action.expectedOwnerId) return false;
   if (action.kind === "leave") return snapshot.canLeave;
-  if (action.kind === "add_all") {
+  if (isBulkEnrollment(action)) {
     const enrolled = new Set(snapshot.detail.member_ids);
-    const candidates = new Set(snapshot.roster.filter(m => m.id !== snapshot.detail.group.created_by &&
-      !enrolled.has(m.id)).map(m => m.id));
-    return snapshot.canManage && candidates.size > 0 &&
-      action.memberIds.length === candidates.size &&
-      new Set(action.memberIds).size === candidates.size &&
+    const candidates = action.kind === "add_selected" ? selectableEnrollmentIds(snapshot) :
+      new Set(snapshot.roster.filter(m => m.id !== snapshot.detail.group.created_by &&
+        !enrolled.has(m.id)).map(m => m.id));
+    return snapshot.canManage && action.memberIds.length > 0 &&
+      (action.kind === "add_selected" || action.memberIds.length === candidates.size) &&
+      new Set(action.memberIds).size === action.memberIds.length &&
       action.memberIds.every(id => candidates.has(id));
   }
   if (!snapshot.canManage || action.memberId === action.expectedOwnerId ||
@@ -113,13 +128,14 @@ export function membershipAccountLabel(person: Pick<Member, "name" | "email">): 
 
 function reviewedTargetMatches(before: MembershipSnapshot, after: MembershipSnapshot, action: MembershipAction) {
   if (action.kind === "leave") return true;
-  if (action.kind === "add_all") {
+  if (isBulkEnrollment(action)) {
     if (before.detail.group.name !== after.detail.group.name || !eligible(before, action)) return false;
     const previous = new Map(before.roster.map(m => [m.id, m] as const));
     const current = new Map(after.roster.map(m => [m.id, m] as const));
     return action.memberIds.every(id => {
       const a = previous.get(id), b = current.get(id);
-      return !!a && !!b && a.name === b.name && a.email === b.email;
+      return !!a && !!b && a.name === b.name && a.email === b.email &&
+        (action.kind !== "add_selected" || a.role === b.role);
     });
   }
   const reviewed = before.roster.find(m => m.id === action.memberId);
@@ -138,6 +154,17 @@ export async function changeMembership(
   if (fresh.actorId !== snapshot.actorId || !eligible(fresh, action) || !reviewedTargetMatches(snapshot, fresh, action)) {
     throw new Error("Membership changed. Refresh and confirm again.");
   }
+  async function verifySelectedActor() {
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    // A different signed-in manager may still be authorized by the server.
+    // Never continue this reviewed batch on that other account's session.
+    const actor = await membershipJson<Me>("/api/me", { signal }, send);
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (actor.email !== scope.actorEmail || actor.role !== scope.actorRole) {
+      throw new MembershipUnavailable("The signed-in account changed.");
+    }
+  }
+  if (action.kind === "add_selected") await verifySelectedActor();
   // A switched/closed visit must never initiate a mutation, even if a fake or
   // non-cooperative fetch adapter resolves after abort.
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -151,10 +178,13 @@ export async function changeMembership(
     }, send);
   } else if (action.kind === "leave") {
     result = await membershipJson(`${group}/leave`, { method: "POST", signal, headers: marker }, send);
-  } else if (action.kind === "add_all") {
+  } else if (isBulkEnrollment(action)) {
     try {
+      let first = true;
       for (const user_id of action.memberIds) {
+        if (action.kind === "add_selected" && !first) await verifySelectedActor();
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        first = false;
         const added = await membershipJson<{ ok: boolean }>(`${group}/members`, {
           method: "POST", signal, headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ user_id }),
