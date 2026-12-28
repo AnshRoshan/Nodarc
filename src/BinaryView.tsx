@@ -13,7 +13,7 @@ import {
   Tooltip,
   useToast,
 } from "@chakra-ui/react";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   VscDesktopDownload,
   VscFileBinary,
@@ -24,6 +24,9 @@ import {
 import SpreadsheetView, { isSpreadsheet } from "./Spreadsheet";
 import * as api from "./api";
 import { type FileRow, rawUrl } from "./api";
+import {
+  BinaryPreviewError, BINARY_PREVIEW_BYTES, readBinaryPreview, type BinaryPreviewKind,
+} from "./binaryPreviewReader";
 
 function extension(name: string) {
   return name.split(".").pop()?.toLowerCase() ?? "";
@@ -120,46 +123,80 @@ function sanitizeDocumentHtml(html: string) {
   return document.body.innerHTML;
 }
 
+async function previewBytes(file: FileRow, kind: BinaryPreviewKind, signal: AbortSignal) {
+  if (file.size > BINARY_PREVIEW_BYTES) throw new BinaryPreviewError("too-large");
+  const response = await fetch(rawUrl(file), {
+    credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+  });
+  return readBinaryPreview(response, kind, signal);
+}
+
+function previewFailure(reason: unknown) {
+  return reason instanceof BinaryPreviewError ? reason : new BinaryPreviewError("failed");
+}
+
+function PreviewFailure({ error, kind, onRetry }: {
+  error: BinaryPreviewError;
+  kind: BinaryPreviewKind;
+  onRetry: () => void;
+}) {
+  const message = error.problem === "unavailable"
+    ? "This file is unavailable or you no longer have access."
+    : error.problem === "too-large"
+      ? "This file exceeds the 32 MiB inline preview limit."
+      : error.problem === "format"
+        ? `This is not a supported ${kind === "pdf" ? "PDF" : "Word"} preview.`
+        : "The preview could not be loaded.";
+  return (
+    <Center flex={1} p={6}>
+      <Flex direction="column" align="center" gap={3}>
+        <Alert status="error" maxW="560px" borderRadius="lg" role="alert">
+          <AlertIcon />
+          {message}
+        </Alert>
+        {error.problem !== "too-large" && (
+          <Button size="sm" variant="outline" onClick={onRetry}>Retry preview</Button>
+        )}
+      </Flex>
+    </Center>
+  );
+}
+
 function WordPreview({ file }: { file: FileRow }) {
   const [html, setHtml] = useState("");
   const [warnings, setWarnings] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<BinaryPreviewError>();
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      fetch(rawUrl(file), { credentials: "include" }).then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.arrayBuffer();
-      }),
-      import("mammoth"),
-    ])
-      .then(([buffer, mammoth]) =>
-        mammoth.default.convertToHtml({ arrayBuffer: buffer }),
-      )
-      .then((result) => {
-        if (!cancelled) {
+  useLayoutEffect(() => {
+    const abort = new AbortController();
+    setLoading(true);
+    setError(undefined);
+    setHtml("");
+    setWarnings(0);
+    void previewBytes(file, "word", abort.signal)
+      .then(async buffer => {
+        if (abort.signal.aborted) return;
+        const mammoth = await import("mammoth");
+        if (abort.signal.aborted) return;
+        // Once invoked the converter itself is not cancellable; only its
+        // result from the still-current visit may be displayed.
+        const result = await mammoth.default.convertToHtml({ arrayBuffer: buffer });
+        if (!abort.signal.aborted) {
           setHtml(sanitizeDocumentHtml(result.value));
           setWarnings(result.messages.length);
         }
       })
-      .catch((reason) => {
-        if (!cancelled)
-          setError(
-            reason instanceof Error
-              ? reason.message
-              : "Failed to load document",
-          );
+      .catch(reason => {
+        if (!abort.signal.aborted) setError(previewFailure(reason));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!abort.signal.aborted) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [file.id]);
+    return () => abort.abort();
+  }, [file.id, attempt]);
 
   if (loading)
     return (
@@ -169,14 +206,7 @@ function WordPreview({ file }: { file: FileRow }) {
       </Center>
     );
   if (error)
-    return (
-      <Center flex={1} p={6}>
-        <Alert status="error" maxW="560px" borderRadius="lg" role="alert">
-          <AlertIcon />
-          {error}
-        </Alert>
-      </Center>
-    );
+    return <PreviewFailure error={error} kind="word" onRetry={() => setAttempt(n => n + 1)} />;
   return (
     <Box flex={1} minH={0} overflow="auto" p={{ base: 2, md: 4 }}>
       <Flex
@@ -268,45 +298,36 @@ function WordPreview({ file }: { file: FileRow }) {
   );
 }
 
-function PdfPreview({ file }: { file: FileRow }) {
+function PdfPreview({ file, canDownload }: { file: FileRow; canDownload: boolean }) {
   const [url, setUrl] = useState("");
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<BinaryPreviewError>();
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const abort = new AbortController();
     let objectUrl = "";
-    let cancelled = false;
-    void fetch(rawUrl(file), { credentials: "include" })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.arrayBuffer();
-      })
-      .then((buffer) => {
-        if (cancelled) return;
+    setUrl("");
+    setError(undefined);
+    void previewBytes(file, "pdf", abort.signal)
+      .then(buffer => {
+        if (abort.signal.aborted) return;
         objectUrl = URL.createObjectURL(
           new Blob([buffer], { type: "application/pdf" }),
         );
         setUrl(objectUrl);
       })
-      .catch((reason) => {
-        if (!cancelled)
-          setError(
-            reason instanceof Error ? reason.message : "Failed to load PDF",
-          );
+      .catch(reason => {
+        if (!abort.signal.aborted) setError(previewFailure(reason));
       });
     return () => {
-      cancelled = true;
+      abort.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file.id]);
+  }, [file.id, attempt]);
 
   if (!url)
     return error ? (
-      <Center flex={1} p={6}>
-        <Alert status="error" maxW="560px" borderRadius="lg" role="alert">
-          <AlertIcon />
-          {error}
-        </Alert>
-      </Center>
+      <PreviewFailure error={error} kind="pdf" onRetry={() => setAttempt(n => n + 1)} />
     ) : (
       <Center flex={1} gap={2} role="status" color="ink.muted">
         <Spinner size="sm" />
@@ -324,8 +345,8 @@ function PdfPreview({ file }: { file: FileRow }) {
       >
         <Center h="100%" p={6}>
           <Text fontSize="sm" color="ink.muted">
-            This browser cannot display PDFs inline. Use Download to open the
-            file.
+            This browser cannot display PDFs inline.
+            {canDownload && " Use Download to open the file."}
           </Text>
         </Center>
       </object>
@@ -344,6 +365,7 @@ function BinaryView({
   const mime = (file.mime ?? "").split(";")[0].toLowerCase();
   const name = file.path.split("/").pop() ?? file.path;
   const isSheet = isSpreadsheet(mime, name);
+  const previewKey = JSON.stringify([file.workspace_id, file.id, file.doc_id, file.path]);
   let body;
 
   if (isSheet) {
@@ -364,8 +386,8 @@ function BinaryView({
         />
       </Center>
     );
-  } else if (isPdf(mime, name)) body = <PdfPreview file={file} />;
-  else if (isDocx(mime, name)) body = <WordPreview file={file} />;
+  } else if (isPdf(mime, name)) body = <PdfPreview key={previewKey} file={file} canDownload={canManage} />;
+  else if (isDocx(mime, name)) body = <WordPreview key={previewKey} file={file} />;
   else {
     body = (
       <Center
