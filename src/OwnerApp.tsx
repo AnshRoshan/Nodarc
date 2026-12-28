@@ -56,6 +56,8 @@ import Logo from "./Logo";
 import PasswordResetDialog from "./PasswordResetDialog";
 import Settings, { humanBytes } from "./Settings";
 import { AccountInvitationsPanel } from "./AccountInvitationsPanel";
+import AccountRoleDialog from "./AccountRoleDialog";
+import { reviewRoleChange, sameRoleActor, type RoleChangeReview } from "./accountRoleChange";
 import WorkspaceApp from "./WorkspaceApp";
 import StableResourceLinks, { useFileLinkIntent } from "./StableResourceLinks";
 import type { FileLinkContext, FileLocation } from "./fileLinkResolver";
@@ -133,6 +135,7 @@ function OwnerApp({
   const [inviteOrg, setInviteOrg] = useState<number | null>(null);
   const invitationOrganization = orgs.find(o => o.id === inviteOrg);
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [roleReview, setRoleReview] = useState<RoleChangeReview | null>(null);
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [auditCfg, setAuditCfg] = useState<{ enabled: boolean; rows: number }>({
@@ -141,6 +144,7 @@ function OwnerApp({
   });
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
   const [browse, setBrowse] = useState<number | null>(null);
+  useEffect(() => { setRoleReview(null); }, [me.email, me.role, section, browse, settingsOpen]);
   const [browseWorkspace, setBrowseWorkspace] = useState<number | null>(null);
   const [browseFileLink, setBrowseFileLink] = useState<string | undefined>();
   const ownerLinks = useFileLinkIntent(browse == null);
@@ -828,13 +832,9 @@ function OwnerApp({
                                     size="xs"
                                     w="92px"
                                     variant="filled"
+                                    aria-label={`Role for ${u.email}`}
                                     value={u.role}
-                                    onChange={(e) =>
-                                      run(
-                                        () => api.adminUpdateUser(u.id, { role: e.target.value }),
-                                        "Role updated",
-                                      )
-                                    }
+                                    onChange={(e) => setRoleReview(reviewRoleChange(me, users, u, e.target.value))}
                                   >
                                     <option value="user">user</option>
                                     <option value="admin">admin</option>
@@ -1587,6 +1587,9 @@ function OwnerApp({
         onConfirm={() => confirm?.onConfirm()}
         onClose={() => setConfirm(null)}
       />
+      {roleReview && section === "accounts" && !settingsOpen && sameRoleActor(roleReview, me) && <AccountRoleDialog key={JSON.stringify(roleReview)} review={roleReview}
+        onClose={() => setRoleReview(null)} onRefresh={load}
+        onSaved={() => { load(); toast({ title: "Role updated; account signed out", status: "success" }); }} />}
       <PasswordResetDialog
         target={resetTarget}
         onClose={() => setResetTarget(null)}
