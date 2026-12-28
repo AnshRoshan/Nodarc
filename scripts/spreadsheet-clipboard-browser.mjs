@@ -32,6 +32,9 @@ const rows = [
 ];
 const wb = XLSX.utils.book_new();
 XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Team");
+const layout = XLSX.utils.aoa_to_sheet([["Merged title"],["First","Second"],[],["Surviving title"],[],["Guard"]]);
+layout["!merges"] = ["A1:B1","A4:A5"].map(XLSX.utils.decode_range);
+XLSX.utils.book_append_sheet(wb, layout, "Layout");
 const original = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 let saved = null, writes = 0;
 const server = createServer(async (req, res) => {
@@ -148,8 +151,27 @@ try {
   assert.deepEqual([code.t,code.v], ["s","00127"]);
   await page.reload();
   await cell("00127").waitFor();
+  // A structural edit changes only local preview state until an explicit
+  // save. Read actual reopened workbook bytes, not visual grid approximations.
+  await page.getByRole("button", {name:"Layout",exact:true}).click();
+  await cell("Merged title").click();
+  await page.getByRole("button", {name:"+ Row",exact:true}).click();
+  assert.equal(writes,2);
+  await page.getByRole("button", {name:"Save",exact:true}).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("button")]
+    .some(button => button.textContent.trim() === "Save" && button.disabled));
+  assert.equal(writes,3);
+  const layoutSaved = XLSX.read(saved).Sheets.Layout;
+  assert.deepEqual(layoutSaved["!merges"].map(XLSX.utils.encode_range), ["A2:B2","A5:A6"]);
+  assert.equal(layoutSaved.A2.v,"Merged title");
+  await cell("Surviving title").click();
+  await page.getByRole("button", {name:"Delete selected rows"}).click();
+  await page.getByRole("button", {name:"Save",exact:true}).click();
+  await page.getByText(/Cannot delete the leading row or column of a surviving merged cell/).waitFor();
+  assert.equal(writes,3);
+  assert.ok(await page.getByRole("button", {name:"Save",exact:true}).isEnabled());
   assert.deepEqual(errors, []);
-  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data, including padded ID export and reopen.");
+  console.log("PASS: named header copy, scrolled gutter alignment, keyboard copy/paste and Save preserve exact spreadsheet data, including padded IDs and merged headings; rejected merge edit made no write.");
 } finally {
   await browser?.close(); server.closeAllConnections(); server.close();
 }

@@ -53,15 +53,63 @@ const ctx = self as unknown as {
   postMessage(message: unknown, transfer?: Transferable[]): void;
 };
 
+// Preserve merge geometry alongside cells. A range denotes actual physical
+// rows/columns, not indexes in the bounded preview.
+function shiftMerge(
+  input: XLSX.Range,
+  op: SheetOp,
+  bookType: SaveRequest["bookType"],
+): XLSX.Range | null {
+  const axis = op.type.endsWith("Row") ? "r" : "c";
+  const start = input.s[axis];
+  const end = input.e[axis];
+  const range = { s: { ...input.s }, e: { ...input.e } };
+  if (op.type.startsWith("insert")) {
+    if (op.index <= start) range.s[axis]++;
+    if (op.index <= end) range.e[axis]++;
+  } else {
+    if (op.index === start) {
+      if (start === end) return null; // whole merge removed
+      // This deletes the merge's value-bearing anchor but leaves part of
+      // its footprint. Do not pick another cell or silently lose the value.
+      throw new Error(
+        "Cannot delete the leading row or column of a surviving merged cell. Unmerge it in a spreadsheet editor first.",
+      );
+    }
+    if (op.index < start) range.s[axis]--;
+    if (op.index <= end) range.e[axis]--;
+  }
+  if (range.s.r === range.e.r && range.s.c === range.e.c) return null;
+  const limit = bookType === "xls"
+    ? { r: 65_536, c: 256 }
+    : { r: 1_048_576, c: 16_384 };
+  if (range.e.r >= limit.r || range.e.c >= limit.c) {
+    throw new Error(
+      "This change would move a merged cell outside the workbook's supported rows or columns.",
+    );
+  }
+  return range;
+}
+
 // Shift a worksheet's cells by one structural row/column insertion or
 // deletion, returning a fresh worksheet (SheetJS has no native support).
-function shiftWorksheet(ws: XLSX.WorkSheet, op: SheetOp): XLSX.WorkSheet {
+function shiftWorksheet(
+  ws: XLSX.WorkSheet,
+  op: SheetOp,
+  bookType: SaveRequest["bookType"],
+): XLSX.WorkSheet {
   const isRow = op.type === "insertRow" || op.type === "deleteRow";
   const isInsert = op.type === "insertRow" || op.type === "insertCol";
   const range = ws["!ref"]
     ? XLSX.utils.decode_range(ws["!ref"])
     : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
   const out: XLSX.WorkSheet = {};
+  const merges: XLSX.Range[] = [];
+  for (const old of ws["!merges"] ?? []) {
+    const moved = shiftMerge(old, op, bookType);
+    if (moved) merges.push(moved);
+  }
+  if (merges.length) out["!merges"] = merges;
   for (const [addr, cell] of Object.entries(ws)) {
     if (addr.charAt(0) === "!") continue;
     const pos = XLSX.utils.decode_cell(addr);
@@ -84,15 +132,17 @@ function shiftWorksheet(ws: XLSX.WorkSheet, op: SheetOp): XLSX.WorkSheet {
     }
     out[XLSX.utils.encode_cell({ r, c })] = cell;
   }
-  const rows = range.e.r - range.s.r + 1 + (isRow ? (isInsert ? 1 : -1) : 0);
-  const cols = range.e.c - range.s.c + 1 + (!isRow ? (isInsert ? 1 : -1) : 0);
-  out["!ref"] = XLSX.utils.encode_range({
-    s: range.s,
-    e: {
-      r: Math.max(range.s.r, range.s.r + Math.max(0, rows - 1)),
-      c: Math.max(range.s.c, range.s.c + Math.max(0, cols - 1)),
-    },
-  });
+  const axis = isRow ? "r" : "c";
+  const used = { s: { ...range.s }, e: { ...range.e } };
+  if (isInsert) {
+    used.e[axis]++;
+  } else if (op.index <= used.e[axis]) {
+    // In an offset worksheet, the new anchor can otherwise end up outside
+    // !ref and disappear during serialization even as its merge moves.
+    if (op.index < used.s[axis]) used.s[axis]--;
+    used.e[axis] = Math.max(used.s[axis], used.e[axis] - 1);
+  }
+  out["!ref"] = XLSX.utils.encode_range(used);
   return out;
 }
 
@@ -169,7 +219,8 @@ function saveWorkbook(req: SaveRequest) {
   const workbook = XLSX.read(new Uint8Array(req.buf), {
     type: "array",
     cellDates: true,
-    cellNF: false,
+    // Retain date and numeric display formats on untouched/moved cells.
+    cellNF: true,
     cellStyles: false,
     bookVBA: true,
   });
@@ -182,7 +233,7 @@ function saveWorkbook(req: SaveRequest) {
     for (const op of ops) {
       const worksheet = workbook.Sheets[sheetName];
       if (!worksheet) continue;
-      workbook.Sheets[sheetName] = shiftWorksheet(worksheet, op);
+      workbook.Sheets[sheetName] = shiftWorksheet(worksheet, op, req.bookType);
     }
   }
   for (const [sheetName, edits] of Object.entries(req.edits)) {
