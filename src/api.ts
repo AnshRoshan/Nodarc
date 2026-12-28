@@ -563,10 +563,10 @@ export async function toggleReaction(
   msgId: number,
   emoji: string,
 ): Promise<void> {
-  await encFetch(`/api/reaction`, {
+  requireMessageAcknowledgment(await encFetch(`/api/reaction`, {
     method: "POST",
     body: { kind, msg_id: msgId, emoji },
-  });
+  }));
 }
 
 // ----- storage stats (owner / admin) -----
