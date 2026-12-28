@@ -21,7 +21,7 @@ type Props = {
   onAccessLost(): void;
   requestPage?: ReactionPageFetcher;
   /** Shared with the parent's picker; completion follows the deliberate toggle. */
-  mutation?: { pending: boolean; revision: number };
+  mutation?: { pending: boolean; review?: boolean; revision: number };
 };
 
 /** The parent must mount this inside its keyed, authenticated conversation and
@@ -78,7 +78,7 @@ function ScopedReactions({
   useLayoutEffect(() => {
     const instance = controller.current;
     if (!sharedMutation || !instance) return;
-    if (sharedMutation.pending) {
+    if (sharedMutation.pending || sharedMutation.review) {
       instance.invalidateAfterMutation();
       return;
     }
@@ -86,11 +86,11 @@ function ScopedReactions({
       seenMutation.current = sharedMutation.revision;
       if (instance.view.paged) void instance.refresh();
     }
-  }, [sharedMutation?.pending, sharedMutation?.revision, scope.signal]);
+  }, [sharedMutation?.pending, sharedMutation?.review, sharedMutation?.revision, scope.signal]);
 
   async function toggle(emoji: string) {
     const instance = controller.current;
-    if (!instance || sharedMutation?.pending || mutation.current !== null || instance.view.status === "closed" ||
+    if (!instance || sharedMutation?.pending || sharedMutation?.review || mutation.current !== null || instance.view.status === "closed" ||
         instance.view.status === "unavailable") return;
     const operation = Symbol();
     mutation.current = operation;
@@ -118,6 +118,7 @@ function ScopedReactions({
   if (view.status === "unavailable") return <Text role="status" fontSize="xs">Reactions are no longer accessible.</Text>;
   if (!view.reactions.length && !view.remaining && view.status === "ready") return null;
   const loading = mutating || !!sharedMutation?.pending || view.status === "loading";
+  const reviewing = !!sharedMutation?.review;
 
   return (
     <HStack
@@ -157,13 +158,13 @@ function ScopedReactions({
           _hover={{ bg: "surface.hover" }}
           aria-pressed={reaction.mine}
           aria-label={`${reaction.emoji} ${reaction.count} reactions`}
-          isDisabled={loading || view.status === "stale"}
+          isDisabled={loading || reviewing || view.status === "stale"}
           onClick={() => void toggle(reaction.emoji)}
         >
           {reaction.emoji} {reaction.count}
         </Button>
       ))}
-      {view.status === "stale" ? (
+      {reviewing ? <Text fontSize="xs" color="ink.subtle">Review reactions to continue.</Text> : view.status === "stale" ? (
         <>
           <Text fontSize="xs" color="ink.subtle" role="status">Reactions changed. Refresh to see the current list.</Text>
           <Button size="xs" minH={{ base: "44px", md: "24px" }} variant="ghost"
@@ -179,13 +180,13 @@ function ScopedReactions({
           +{view.remaining} more
         </Button>
       ) : null}
-      {view.paged && view.reactions.length > REACTION_PAGE_SIZE && view.status !== "stale" && (
+      {!reviewing && view.paged && view.reactions.length > REACTION_PAGE_SIZE && view.status !== "stale" && (
         <Button size="xs" minH={{ base: "44px", md: "24px" }} variant="ghost"
           isDisabled={loading} onClick={() => void controller.current?.refresh()}>
           Refresh reactions
         </Button>
       )}
-      {view.status === "error" && <Text role="status" color="ink.subtle" fontSize="xs">{view.paged ? "Couldn't load more reactions. Try again." : "Couldn't read reactions."}</Text>}
+      {!reviewing && view.status === "error" && <Text role="status" color="ink.subtle" fontSize="xs">{view.paged ? "Couldn't load more reactions. Try again." : "Couldn't read reactions."}</Text>}
     </HStack>
   );
 }

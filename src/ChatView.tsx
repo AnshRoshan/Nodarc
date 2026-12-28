@@ -68,6 +68,7 @@ import ChatAvatar from "./ChatAvatar";
 import ConversationSearch from "./ConversationSearch";
 import ReactionOverflow from "./ReactionOverflow";
 import type { ChatDraftBank, ChatDraftLease, DraftRetention } from "./chatDraftBank";
+import { createReactionMutationGuard } from "./reactionMutationGuard";
 import { sameReactionSnapshot, usesReactionPages } from "./reactionOverflowController";
 import { bindVoiceNoteExit, createVoiceNoteCapture } from "./voiceNoteCapture";
 import { useConversationTools } from "./useConversationTools";
@@ -815,8 +816,11 @@ function ChatSession({
   const [replyFeedback, setReplyFeedback] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [reactionVisible, setReactionVisible] = useState(() => !document.hidden);
-  const [reactionMutations, setReactionMutations] = useState<Record<number,{ pending: boolean; revision: number }>>({});
-  const reactionWrites = useRef(new Set<number>());
+  const [reactionWrites] = useState(createReactionMutationGuard);
+  const [reactionMutations, setReactionMutations] = useState(() => reactionWrites.snapshot());
+  const [reactionNotice, setReactionNotice] = useState<"fresh" | "failed" | null>(null);
+  const reactionReviewNeeded = Object.values(reactionMutations).some(m => m.review);
+  const reactionReviewing = Object.values(reactionMutations).some(m => m.review && m.pending);
   const [draft, setDraft] = useState("");
   const draftValue = useRef("");
   const draftLease = useRef<ChatDraftLease | null>(null);
@@ -1287,33 +1291,62 @@ function ChatSession({
   }
 
   async function react(msgId: number, emoji: string) {
-    if (!active.current || directTransferVisible.current || !canSend || document.hidden || reactionWrites.current.has(msgId)) return;
-    reactionWrites.current.add(msgId);
-    setReactionMutations(prev => ({...prev, [msgId]: {pending:true, revision:prev[msgId]?.revision ?? 0}}));
+    if (!active.current || directTransferVisible.current || !canSend || document.hidden) return;
+    const origin = tools.current;
+    if (!origin) return;
+    const attempt = reactionWrites.begin(msgId);
+    if (!attempt) return;
+    const current = () => active.current && tools.current === origin;
+    setReactionNotice(null);
+    setReactionMutations(reactionWrites.snapshot());
     try {
       await api.toggleReaction(target.kind === "group" ? "ws" : "dm", msgId, emoji);
-      if (!active.current) return;
+      if (!current()) return;
       readFence.current.invalidate();
       invalidateExtras();
-      await load();
+      const fresh = await load();
+      if (current()) reactionWrites.finish(attempt, fresh);
     } catch (e) {
-      if (!active.current) return;
+      if (!current()) return;
       if (chatAccessLost(e)) {
         active.current = false;
         readFence.current.invalidate();
         onDenied();
         return;
       }
-      toast({
+      const status = e && typeof e === "object" && "status" in e ? e.status : null;
+      // These explicit refusals occur before the server writes. For any
+      // ambiguous receipt, do not allow a second toggle against stale counts.
+      const refused = status === 400 || status === 409 || status === 415;
+      reactionWrites.finish(attempt, refused);
+      if (!refused) readFence.current.invalidate();
+      else toast({
         title: e instanceof Error ? e.message : "Couldn't react",
         status: "error",
         duration: 2500,
       });
     } finally {
-      reactionWrites.current.delete(msgId);
-      if (active.current) setReactionMutations(prev => ({...prev,
-        [msgId]: {pending:false,revision:(prev[msgId]?.revision ?? 0) + 1}}));
+      if (current()) setReactionMutations(reactionWrites.snapshot());
     }
+  }
+
+  async function reviewReactions() {
+    if (!active.current || directTransferVisible.current || !canSend || document.hidden) return;
+    const origin = tools.current;
+    if (!origin) return;
+    const attempts = reactionWrites.review();
+    if (!attempts.length) return;
+    setReactionNotice(null);
+    setReactionMutations(reactionWrites.snapshot());
+    readFence.current.invalidate();
+    // Historical rows may contain old counts. Reload them explicitly if
+    // needed after a current live conversation snapshot has been obtained.
+    invalidateExtras();
+    const fresh = await load();
+    if (!active.current || tools.current !== origin) return;
+    reactionWrites.finishReview(attempts, fresh);
+    setReactionMutations(reactionWrites.snapshot());
+    setReactionNotice(fresh ? "fresh" : "failed");
   }
 
   async function clearThread() {
@@ -1775,6 +1808,21 @@ function ChatSession({
           )}
         </Flex>
       )}
+      {authorized && reactionVisible && !directTransferOpen && (reactionReviewNeeded || reactionNotice === "fresh") && (
+        <Flex align="center" gap={2} px={4} py={2} flexWrap="wrap">
+          <Text role="status" fontSize="sm" flex="1" minW="160px">
+            {reactionReviewing ? "Checking current reactions…" :
+              reactionReviewNeeded ? (reactionNotice === "failed"
+                ? "Couldn't refresh reactions. Review the conversation before changing the affected reactions again."
+                : "A reaction change or its latest count wasn't confirmed. Review before changing it again.")
+              : "Conversation refreshed. Check your selected reactions before trying again; reload older messages if needed."}
+          </Text>
+          {reactionReviewNeeded ? (
+            <Button type="button" size="sm" isLoading={reactionReviewing}
+              onClick={() => { void reviewReactions(); }}>Review reactions</Button>
+          ) : <Button type="button" size="sm" onClick={() => setReactionNotice(null)}>Dismiss</Button>}
+        </Flex>
+      )}
       <GroupPinsPanel controls={pins} />
       {searchOpen && <ConversationSearch view={search} context={searchContext}
         openContext={id => { void tools.current?.searchContext.open(id); }}
@@ -1844,7 +1892,7 @@ function ChatSession({
                       aria-label={`Reply to message ${m.id}`} title="Reply"
                       isDisabled={!!uploadStep || sending || messageLocked || editing != null || replyUncertain} onClick={() => chooseReply(m.id)} />
                     <GroupPinMessageButton controls={pins} messageId={m.id} />
-                    <ReactionPicker disabled={!canSend || !reactionVisible || directTransferOpen || reactionMutations[m.id]?.pending} onPick={(e) => react(m.id, e)} />
+                    <ReactionPicker disabled={!canSend || !reactionVisible || directTransferOpen || reactionMutations[m.id]?.pending || reactionMutations[m.id]?.review} onPick={(e) => react(m.id, e)} />
                     <CopyButton text={m.body} />
                     {mine && (
                       <>
@@ -2074,7 +2122,7 @@ function ChatSession({
                         }}
                         snapshot={m}
                         paged={usesReactionPages(m)}
-                        mutation={reactionMutations[m.id] ?? {pending:false,revision:0}}
+                        mutation={reactionMutations[m.id] ?? {pending:false,review:false,revision:0}}
                         alignEnd={mine}
                         onToggle={(emoji) => react(m.id, emoji)}
                         onAccessLost={() => {
