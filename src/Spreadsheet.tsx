@@ -275,8 +275,8 @@ function SheetGrid({
     [edits, sheet.data, sheet.startRow, sheet.startColumn],
   );
 
-  const selectionTsv = useCallback(() => {
-    const { r0, r1, c0, c1 } = normSel(sel);
+  const selectionTsv = useCallback((range: Sel = sel) => {
+    const { r0, r1, c0, c1 } = normSel(range);
     const lines: string[] = [];
     for (let r = r0; r <= r1; r++) {
       const cells: string[] = [];
@@ -330,20 +330,22 @@ function SheetGrid({
     else setSel({ ar: r, ac: c, fr: r, fc: c });
   };
 
+  const rowRange = (r: number, anchor = r): Sel => ({
+    ar: anchor,
+    ac: sheet.startColumn,
+    fr: r,
+    fc: sheet.startColumn + columns - 1,
+  });
+  const columnRange = (c: number, anchor = c): Sel => ({
+    ar: sheet.startRow,
+    ac: anchor,
+    fr: sheet.startRow + sheet.data.length - 1,
+    fc: c,
+  });
   const selectRow = (r: number, extend: boolean) =>
-    setSel((s) => ({
-      ar: extend ? s.ar : r,
-      ac: sheet.startColumn,
-      fr: r,
-      fc: sheet.startColumn + columns - 1,
-    }));
+    setSel((s) => rowRange(r, extend ? s.ar : r));
   const selectColumn = (c: number, extend: boolean) =>
-    setSel((s) => ({
-      ar: sheet.startRow,
-      ac: extend ? s.ac : c,
-      fr: sheet.startRow + sheet.data.length - 1,
-      fc: c,
-    }));
+    setSel((s) => columnRange(c, extend ? s.ac : c));
 
   const clearRange = () => {
     if (!editable) return;
@@ -518,10 +520,12 @@ function SheetGrid({
     return (
       <chakra.th
         key={c}
+        scope="col"
         onClick={(e) => selectColumn(c, e.shiftKey)}
         onContextMenu={(e) => {
           e.preventDefault();
-          selectColumn(c, false);
+          const range = columnRange(c);
+          setSel(range);
           setMenu({
             x: e.clientX,
             y: e.clientY,
@@ -529,7 +533,7 @@ function SheetGrid({
               {
                 label: `Copy column ${columnName(c)}`,
                 icon: VscCopy,
-                onClick: () => void copyText(selectionTsv()),
+                onClick: () => void copyText(selectionTsv(range)),
               },
               ...(editable ? structuralMenu(e, sheet.startRow, c).actions : []),
             ],
@@ -634,7 +638,18 @@ function SheetGrid({
           }}
         >
           <chakra.thead>
-            <tr>{headerCells}</tr>
+            <tr>
+              <chakra.th
+                scope="col"
+                aria-label="Row number"
+                position="sticky"
+                top={0}
+                left={0}
+                zIndex={3}
+                bg="surface.hover"
+              />
+              {headerCells}
+            </tr>
           </chakra.thead>
           <chakra.tbody>
             {visible.map(({ i, row }) => {
@@ -642,10 +657,12 @@ function SheetGrid({
               return (
                 <chakra.tr key={r}>
                   <chakra.th
+                    scope="row"
                     onClick={(e) => selectRow(r, e.shiftKey)}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      selectRow(r, false);
+                      const range = rowRange(r);
+                      setSel(range);
                       setMenu({
                         x: e.clientX,
                         y: e.clientY,
@@ -653,7 +670,7 @@ function SheetGrid({
                           {
                             label: `Copy row ${r + 1}`,
                             icon: VscCopy,
-                            onClick: () => void copyText(selectionTsv()),
+                            onClick: () => void copyText(selectionTsv(range)),
                           },
                           ...(editable
                             ? structuralMenu(e, r, sheet.startColumn).actions
