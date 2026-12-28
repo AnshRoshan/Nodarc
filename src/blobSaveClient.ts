@@ -1,3 +1,5 @@
+import { acknowledgedBlobRevision } from "./blobSaveReceipt.ts";
+
 // Isolate the revisioned binary write protocol so callers can distinguish a
 // real CAS conflict from an arbitrary server, parser or network error.
 export class BlobSaveConflictError extends Error {
@@ -32,6 +34,5 @@ export async function saveFileBlob(
     }
     throw new Error(message);
   }
-  const result = (await res.json()) as { ok: true; revision: number };
-  return Number.isFinite(result.revision) ? result.revision : revision;
+  return acknowledgedBlobRevision(res, revision);
 }
