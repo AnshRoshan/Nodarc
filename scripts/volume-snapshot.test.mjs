@@ -53,7 +53,11 @@ if (args[0] === "container" && args[1] === "inspect") {
   const image = mode === "invalid-image" ? "cortex:moving" : pinned;
   const volume = mode === "custom-mounts" ? "" : "existing-volume";
   const layout = mode === "custom-layout" ? "custom" : "default";
-  console.log([status, layout, image, volume].join(" ")); process.exit(0);
+  const configuredKeySource = mode === "external-config" ? "external" : "sidecar";
+  // Match the old formatter too, so the regression test distinguishes a
+  // successful but unsafe backup from a genuine CLI boundary failure.
+  const keyVerdict = args[3].includes('{{$source}}') ? [configuredKeySource] : [];
+  console.log([status, layout, ...keyVerdict, image, volume].join(" ")); process.exit(0);
 }
 if (args[0] === "volume" && args[1] === "inspect") process.exit(mode === "missing" ? 1 : 0);
 if (args[0] === "image" && args[1] === "inspect") {
@@ -236,6 +240,34 @@ test("container backup rejects unsafe or unavailable sources without touching da
   assert.notEqual(run("normal", "backup-container", "--help", destination).status, 0);
   assert.ok((await calls()).every(a => !["run", "start", "stop", "create", "pull", "tag"].includes(a[0])));
   assert.deepEqual(await readdir(destination), []);
+});
+
+test("container snapshot refuses a key-source mismatch before archiving or publishing", posixOnly, async t => {
+  const { destination, files, source, run, runWithKeySource, calls } = await fixture(t);
+  // A valid sidecar is not proof that this container uses it. The app
+  // prioritizes CORTEX_DATA_KEY over the file, which can be left from an
+  // older deployment even when the configured key is different.
+  const sidecar = join(source, "authpad.db.key");
+  assert.equal(await readFile(sidecar, "utf8"), files["authpad.db.key"]);
+  const wrongDefault = run("external-config", "backup-container", "cortex", destination);
+  const wrongExternal = runWithKeySource("external", "normal", "backup-container", "cortex", destination);
+  for (const result of [wrongDefault, wrongExternal]) {
+    assert.notEqual(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /synthetic-external-secret|A1A1A1A1/u);
+  }
+  assert.match(wrongDefault.stderr, /CORTEX_SNAPSHOT_KEY_SOURCE=external/);
+  assert.match(wrongExternal.stderr, /no configured CORTEX_DATA_KEY/);
+  assert.deepEqual(await readdir(destination), []);
+  assert.ok((await calls()).every(a => !["volume", "image", "ps", "run"].includes(a[0])));
+  // Explicitly acknowledging the external key remains supported. The
+  // volume's current sidecar may be stale and is not the recovery key.
+  const backup = runWithKeySource("external", "external-config", "backup-container", "cortex", destination);
+  assert.equal(backup.status, 0, backup.stderr);
+  assert.match(backup.stdout, /data\.tar\.gz\n$/u);
+  assert.match(backup.stderr, /preserve and supply the same CORTEX_DATA_KEY/u);
+  assert.equal((await calls()).find(a => a[0] === "run").at(-1), "external");
+  assert.doesNotMatch(JSON.stringify(await calls()) + backup.stderr, /synthetic-external-secret/u);
 });
 
 test("restore accepts only an explicit immutable local ID and never creates a volume for missing images", posixOnly, async (t) => {
@@ -453,7 +485,17 @@ func main() {
       Image: "pinned", Mounts: [{ Type: "volume", Destination: "/data", Name: "volume" }] };
     const verdict = spawnSync(binary, [format], { input: JSON.stringify(data), encoding: "utf8" });
     assert.equal(verdict.status, 0, verdict.stderr);
-    assert.equal(verdict.stdout, "exited " + expected + " pinned volume");
+    assert.equal(verdict.stdout, "exited " + expected + " sidecar pinned volume");
+    assert.equal(verdict.stderr, "");
+  }
+  // Evaluate the actual Go formatter, including a configured empty value
+  // and a value containing '='. Only the presence verdict may leave Docker.
+  for (const value of ["", secret, "A".repeat(43) + "="]) {
+    const data = { Config: { Env: [db, "CORTEX_DATA_KEY=" + value, "ADMIN_PASSWORD=" + secret] },
+      State: { Status: "exited" }, Image: "pinned", Mounts: [{ Type: "volume", Destination: "/data", Name: "volume" }] };
+    const verdict = spawnSync(binary, [format], { input: JSON.stringify(data), encoding: "utf8" });
+    assert.equal(verdict.status, 0, verdict.stderr);
+    assert.equal(verdict.stdout, "exited default external pinned volume");
     assert.equal(verdict.stderr, "");
   }
 });

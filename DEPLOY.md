@@ -796,8 +796,15 @@ CORTEX_SNAPSHOT_KEY_SOURCE=external sh ./volume-snapshot.sh restore-new "$ARCHIV
 ```
 
 Use this mode only for an installation actually configured with an external
-key. Preserve that exact secret securely outside the archive and supply it
-through the existing protected configuration when starting the test restore.
+key. In `backup-container` mode, the configuration check requires the operator's
+key-source choice to match the container's `CORTEX_DATA_KEY` presence, without
+printing its value. A valid old sidecar is not sufficient when an external key
+is configured. This checks container environment metadata, not the key used by
+arbitrary custom startup scripts. Explicit-volume backup and archive restore
+cannot inspect the app's configuration; keep the actual original key-source
+setting with your deployment record. Preserve the exact external secret securely
+outside the archive and supply it through the existing protected configuration
+when starting the test restore.
 The helper does not read, accept or verify the secret, decrypt records, or check
 database integrity; it cannot prove any key (even a well-formed sidecar) matches
 the data. Never generate a replacement key to make a restore start. Missing
