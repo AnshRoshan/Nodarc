@@ -7,18 +7,30 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func server(t *testing.T, curves []tls.CurveID, minVersion uint16, ready bool) (string, *x509.CertPool) {
 	t.Helper()
+	if !ready {
+		return responseServer(t, curves, minVersion, http.StatusServiceUnavailable, "not ready\n")
+	}
+	return responseServer(t, curves, minVersion, http.StatusOK, "ready\n")
+}
+
+func responseServer(t *testing.T, curves []tls.CurveID, minVersion uint16, status int, body string) (string, *x509.CertPool) {
+	t.Helper()
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/ready" || !ready {
-			w.WriteHeader(http.StatusServiceUnavailable)
+		if r.URL.Path != "/api/ready" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		fmt.Fprint(w, "ready")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
 	}))
 	s.TLS = &tls.Config{MinVersion: minVersion, CurvePreferences: curves}
 	s.StartTLS()
@@ -61,5 +73,29 @@ func TestTrustAndHTTPSReadinessRequired(t *testing.T) {
 	unready, roots := server(t, curves, tls.VersionTLS13, false)
 	if _, err := probe(unready, "127.0.0.1", roots, tls.VersionTLS13, curves); err == nil {
 		t.Fatal("unready HTTPS endpoint accepted")
+	}
+}
+
+func TestExactBackendReadinessResponse(t *testing.T) {
+	curves := []tls.CurveID{tls.X25519MLKEM768}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ready  bool
+	}{
+		{"exact response", http.StatusOK, "ready\n", true},
+		{"missing LF", http.StatusOK, "ready", false},
+		{"extra LF", http.StatusOK, "ready\n\n", false},
+		{"extra bytes", http.StatusOK, "ready\ntrailing", false},
+		{"wrong body", http.StatusOK, "not ready\n", false},
+		{"wrong status", http.StatusServiceUnavailable, "ready\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			address, roots := responseServer(t, curves, tls.VersionTLS13, tc.status, tc.body)
+			if _, err := probe(address, "127.0.0.1", roots, tls.VersionTLS13, curves); (err == nil) != tc.ready {
+				t.Fatalf("readiness result does not match exact HTTP status and body contract: %v", err)
+			}
+		})
 	}
 }
