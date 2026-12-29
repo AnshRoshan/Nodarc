@@ -5,18 +5,29 @@ import { BRAND } from "../src/brand.ts";
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
 
+const meta = (html, key, prop = "name") => {
+  const tag = html.match(new RegExp(`<meta ${prop}="${key}" content="([^"]+)"`));
+  assert.ok(tag, key);
+  return tag[1];
+};
+
 test("entry page and install identity agree before JavaScript loads", () => {
   const html = read("../index.html");
-  const meta = (key, prop = "name") => {
-    const tag = html.match(new RegExp(`<meta ${prop}="${key}" content="([^"]+)"`));
-    assert.ok(tag, key);
-    return tag[1];
-  };
   assert.equal(html.match(/<title>([^<]+)<\/title>/)?.[1], BRAND.name);
-  assert.equal(meta("apple-mobile-web-app-title"), BRAND.name);
-  assert.equal(meta("og:title", "property"), BRAND.name);
-  assert.equal(meta("description"), BRAND.description);
-  assert.equal(meta("og:description", "property"), BRAND.description);
+  assert.equal(meta(html, "apple-mobile-web-app-title"), BRAND.name);
+  assert.equal(meta(html, "og:title", "property"), BRAND.name);
+  assert.equal(meta(html, "description"), BRAND.description);
+  assert.equal(meta(html, "og:description", "property"), BRAND.description);
+});
+
+test("installed phone shell leaves screen cutouts and system controls to the browser", () => {
+  const html = read("../index.html");
+  const viewport = meta(html, "viewport").split(",").map((part) => part.trim());
+  assert.ok(viewport.includes("width=device-width"));
+  assert.ok(!viewport.includes("viewport-fit=cover"), "do not expand controls into screen cutouts");
+  assert.ok(!viewport.some((part) => /^(?:maximum-scale|user-scalable=no)/i.test(part)), "keep pinch zoom available");
+  assert.ok(["default", "black"].includes(meta(html, "apple-mobile-web-app-status-bar-style")),
+    "the standalone app should start below the iOS status bar");
 });
 
 test("the signed-out illustration has no scene, media downloads or mock actions", () => {
