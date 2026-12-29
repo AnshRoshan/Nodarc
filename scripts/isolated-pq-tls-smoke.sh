@@ -94,13 +94,45 @@ case "$created" in ''|*[!0123456789abcdef]*) fail 'Docker did not return a fixtu
 [ "${#created}" -eq 64 ] || fail 'Docker did not return a complete fixture ID.'
 container=$created
 local_docker start "$container" >/dev/null
+# Keep only the last synthetic probe's result in the private fixture workspace.
+# Map its known messages to fixed categories; never print arbitrary probe output,
+# a response body, certificate input, backend logs or fixture key material.
+ready_log=$outer/ready.log
+describe_readiness_failure() {
+  detail=$(head -c 512 "$ready_log")
+  case "$detail" in
+    'Missing synthetic fixture trust anchor.') category='fixture trust anchor';;
+    'verified TLS handshake failed: dial tcp '*) category='TCP connection';;
+    'verified TLS handshake failed: tls: failed to verify certificate:'*) category='certificate verification';;
+    'verified TLS handshake failed:'*) category='verified TLS handshake';;
+    'unexpected TLS version, resumption or verification state') category='TLS state verification';;
+    'HTTPS app readiness did not return HTTP 200 ready') category='HTTPS readiness response';;
+    *) category='unclassified probe or transport failure';;
+  esac
+  printf 'Last isolated readiness probe: %s (exit %s).\n' "$category" "$ready_status" >&2
+  if local_docker exec "$container" sh /usr/local/share/nodarc/check-readiness.sh >/dev/null 2>&1; then
+    printf '%s\n' 'Direct backend read-readiness observed in the fixture; this is not TLS evidence.' >&2
+  else
+    printf '%s\n' 'Direct backend read-readiness not observed in the fixture.' >&2
+  fi
+  version=$(local_docker exec "$container" caddy version 2>/dev/null |
+    head -c 128 | LC_ALL=C awk 'NR == 1 && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1 }')
+  printf 'Fixture Caddy version: %s\n' "${version:-unavailable}" >&2
+}
 attempt=0
 while :; do
   [ "$(local_docker inspect --format '{{.State.Running}}' "$container")" = true ] ||
     fail 'Isolated embedded HTTPS fixture stopped before readiness.'
-  if local_docker exec -e GODEBUG=tlsmlkem=1 "$container" /fixture/probe ready >/dev/null 2>&1; then break; fi
+  if local_docker exec -e GODEBUG=tlsmlkem=1 "$container" /fixture/probe ready >"$ready_log" 2>&1; then
+    break
+  else
+    ready_status=$?
+  fi
   attempt=$((attempt+1))
-  [ "$attempt" -lt 15 ] || fail 'Verified TLS 1.3 readiness was not observed.'
+  if [ "$attempt" -ge 15 ]; then
+    describe_readiness_failure
+    fail 'Verified TLS 1.3 readiness was not observed.'
+  fi
   sleep 1
 done
 printf 'Reviewed local image: %s\n' "$image"
