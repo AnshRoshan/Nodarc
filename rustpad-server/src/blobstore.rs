@@ -25,7 +25,7 @@
 //! loss story that never gets told.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -63,9 +63,8 @@ impl BlobStore {
         fs::create_dir_all(&dir)?;
         // Prove it is writable rather than trusting the mode bits: a read-only
         // mount reports the directory as existing and readable.
-        let probe = dir.join(".cortex-write-probe");
-        fs::write(&probe, b"ok")?;
-        let _ = fs::remove_file(&probe);
+        let probe = dir.join(format!(".nodarc-write-probe-{:016x}", rand::random::<u64>()));
+        check_writable(&probe)?;
         Ok(Self {
             inner: Inner::Fs { dir },
         })
@@ -271,6 +270,16 @@ fn safe_path(dir: &Path, key: &str) -> Option<PathBuf> {
     }
 }
 
+// Only unlink a probe that this invocation created. In particular an existing
+// entry is never opened for writing, including when two startup probes overlap.
+fn check_writable(probe: &Path) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(probe)?;
+    let written = file.write_all(b"ok");
+    drop(file);
+    let removed = fs::remove_file(probe);
+    written.and(removed)
+}
+
 fn parent_of(path: &str) -> PathBuf {
     Path::new(path)
         .parent()
@@ -282,6 +291,20 @@ fn parent_of(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fs_startup_preserves_existing_probe_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join(".cortex-write-probe");
+        fs::write(&existing, b"keep me").unwrap();
+
+        // Exercise a name collision deterministically before the real startup path.
+        assert_eq!(check_writable(&existing).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let store = BlobStore::fs(dir.path()).unwrap();
+        assert_eq!(store.dir(), Some(dir.path()));
+        assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     fn temp_dir() -> PathBuf {
         let mut dir = std::env::temp_dir();
