@@ -42,8 +42,12 @@ Nodarc builds on Rustpad and the Cortex codebase. See the
 - **GitHub references in chat.** Type `repo:example/project`,
   `pr:example/project#42` or `issue:example/project#42` to share a
   [click-only reference with GitHub shortcuts](docs/chat-references.md).
-- **SQLite** for users, sessions, workspaces, files and document content. Hard
-  deletes remove the content and its dependents atomically. The Rust app does
+- **SQLite** for users, sessions, workspaces, files and document content. File
+  and workspace deletion removes control-database references transactionally;
+  unreferenced document content and storage objects are cleaned up afterward.
+  This is logical deletion, not secure erasure of storage or backups (see the
+  [deletion and data-key limits](DEPLOY.md#what-deleting-an-organization-destroys)).
+  The Rust app does
   daily housekeeping (session/orphan/audit pruning, WAL checkpointing and
   conditional VACUUM) in Docker or a bare-metal installation. The owner can
   run **Settings → Storage → Compact now** at any time.
