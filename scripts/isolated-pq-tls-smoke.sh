@@ -1,5 +1,5 @@
 #!/bin/sh
-# Manual diagnostic only. No pulls, port publications, external ACME or real data.
+# Optional diagnostic only. No pulls, port publications, external ACME or real data.
 set -eu
 unset ADMIN_PASSWORD
 fail() { printf '%s\n' "$1" >&2; exit 1; }

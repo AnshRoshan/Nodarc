@@ -7,7 +7,16 @@ authentication in this fixture remains conventional ECDSA, and the backend
 HTTP hop, storage, application encryption, identity and recovery are outside
 the TLS check.
 
-From the reviewed checkout on a Linux/amd64 host with a **local Docker
+The read-only main-push image build attempts this same diagnostic after its
+required isolated boot checks, using their exact local image ID and an already
+cached Go compiler on the standard Linux runner. Inspect the diagnostic step's
+raw logs and summary, not the overall image build's success. Missing compatible
+tools, failed or incomplete probes and timeouts report no complete diagnostic
+pass; they do not block the ordinary checks or package workflows. There are no
+new toolchain downloads, production endpoints or release credentials involved.
+The observation applies only to the image identified in that result.
+
+For a separate reviewed image, start from the reviewed checkout on a Linux/amd64 host with a **local Docker
 daemon**, OpenSSL, and a Go 1.25+ compiler (standard TLS connection state
 exposes the negotiated group starting in Go 1.25), first build or load the
 reviewed image. Pass its **local image ID**, not a registry digest or tag:

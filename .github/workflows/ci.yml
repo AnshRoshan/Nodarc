@@ -29,7 +29,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/build-smoke-image
+      - id: tested
+        uses: ./.github/actions/build-smoke-image
+      # Observational only, after both mandatory isolated boot checks passed.
+      - name: Observe optional embedded hybrid TLS
+        if: github.event_name == 'push' && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          REVIEWED_LOCAL_IMAGE_ID: ${{ steps.tested.outputs.image-id }}
+        run: bash scripts/hosted-pq-tls-observation.sh "$REVIEWED_LOCAL_IMAGE_ID"
 
   refuse-other-release-targets:
     if: github.event_name == 'workflow_dispatch' && (inputs.publish || inputs.prepare_package) && (github.repository != 'AnshRoshan/Nodarc' || github.ref != 'refs/heads/main' || (inputs.publish && inputs.prepare_package))
