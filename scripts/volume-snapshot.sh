@@ -111,27 +111,38 @@ case "${1:-}" in
     select_local_docker
     if [ "$1" = backup-container ]; then
       # One inspect result binds the app status, storage configuration, image
-      # and mount to the same container. Compute the layout verdict inside
-      # Docker's formatter: never output env entries, paths, or credentials.
+      # and mount to the same container. Compute the layout and key-source
+      # verdicts inside Docker's formatter: never output env entries, paths,
+      # or credentials.
       # The image supplies SQLITE_URI; the server fallback is relative to /app.
       info=$(local_docker container inspect --format '
-        {{- $db := false -}}{{- $ok := true -}}
+        {{- $db := false -}}{{- $ok := true -}}{{- $source := "sidecar" -}}
         {{- range .Config.Env -}}
           {{- $name := index (split . "=") 0 -}}
           {{- if eq $name "SQLITE_URI" -}}
             {{- if eq . "SQLITE_URI=sqlite:///data/authpad.db" -}}{{- $db = true -}}{{- else -}}{{- $ok = false -}}{{- end -}}
+          {{- else if eq $name "CORTEX_DATA_KEY" -}}
+            {{- $source = "external" -}}
           {{- else if eq $name "BLOB_DIR" -}}
             {{- if not (or (eq . "BLOB_DIR=/data/blobs") (eq . "BLOB_DIR=")) -}}{{- $ok = false -}}{{- end -}}
           {{- else if eq $name "CORTEX_ORG_DIR" -}}
             {{- if ne . "CORTEX_ORG_DIR=/data/orgs" -}}{{- $ok = false -}}{{- end -}}
           {{- end -}}
         {{- end -}}
-        {{.State.Status}} {{if and $db $ok}}default{{else}}custom{{end}} {{.Image}} {{if eq (len .Mounts) 1}}{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/data")}}{{.Name}}{{end}}{{end}}{{end}}' "$2")
+        {{.State.Status}} {{if and $db $ok}}default{{else}}custom{{end}} {{$source}} {{.Image}} {{if eq (len .Mounts) 1}}{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/data")}}{{.Name}}{{end}}{{end}}{{end}}' "$2")
       case "$info" in
-        "exited default "*) info=${info#exited default };;
+        "exited default sidecar "*) info=${info#exited default sidecar }; configured_key_source=sidecar;;
+        "exited default external "*) info=${info#exited default external }; configured_key_source=external;;
         "exited "*) fail 'Container storage settings are unknown or non-default. Back up the actual control database, tenant databases and objects together; inspect the deployment configuration privately.';;
         *) fail 'Stop the Nodarc app container before using backup-container.';;
       esac
+      # The app prefers an environment-supplied key even when a valid old
+      # sidecar is present. Never accept a backup in the wrong key mode.
+      if [ "$configured_key_source" = external ]; then
+        [ "$key_source" = external ] || fail 'Container has CORTEX_DATA_KEY configured. Preserve its original key separately and use CORTEX_SNAPSHOT_KEY_SOURCE=external.'
+      else
+        [ "$key_source" = sidecar ] || fail 'Container has no configured CORTEX_DATA_KEY. Use the sidecar, not external mode.'
+      fi
       image=${info%% *}
       valid_image_id "$image" || fail 'Docker did not report an exact local image ID.'
       volume=${info#* }
