@@ -6,10 +6,21 @@ and authorized organization administrators/root retain their existing
 independent management authority. Ordinary team editors are not automatically
 workspace managers.
 
-This backend-only operation allows a current manager to explicitly hand off
-that project role to another already eligible teammate, without moving or
-copying files, inviting accounts, disconnecting editors, or changing the
-group's ownership or membership.
+## In Explorer
+
+1. Open the project's **…** actions menu and select **Transfer ownership…**.
+   The option is available only to managers of non-personal projects.
+2. Check the group, project and current owner. Under **New workspace owner**,
+   choose an eligible teammate who already has access, then select **Review transfer**.
+3. Check the named recipient and project in the confirmation. Select
+   **Transfer ownership** to proceed, or **Cancel** to make no change.
+
+Only the project manager changes. Files, current access, group membership and
+[group ownership](team-membership.md) are unchanged. If the acknowledgement
+is interrupted, review the current owner before trying again. **Refresh workspace**
+only reads the current state; it does not repeat the transfer.
+
+## API contract
 
 - `POST /api/workspaces/{id}/owner` uses the current authenticated session and
   the same explicit action marker as group ownership transfer,
@@ -44,7 +55,4 @@ group's ownership or membership.
   is enabled, the ownership change and its audit record commit together;
   the instance's explicit audit-disable preference is respected.
 
-No UI controls or automatic ownership reassignment are included in this
-backend increment. A future UI should show the exact current project/group
-and eligible existing target, ask for explicit confirmation, and refresh on
-a conflict.
+Ownership is never reassigned automatically.

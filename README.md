@@ -2,7 +2,7 @@
 
 **Your people. Your space. Your server.**
 
-[Run it locally](#run-it-self-hosted) · [Deployment guide](DEPLOY.md) ·
+[Run it locally](#run-it-self-hosted) · [Install on your device](docs/installable-web.md) · [Deployment guide](DEPLOY.md) ·
 [Security](SECURITY.md) · [Contribute](CONTRIBUTING.md)
 
 Nodarc brings group chat, direct messages, shared files, whiteboards,
@@ -73,7 +73,10 @@ Public environment examples should contain placeholders only.
 
 ## Prerequisites
 
-For the Docker installation, install Docker Engine/Desktop with Compose v2.
+For a Docker deployment, only the host needs Docker Engine/Desktop with Compose v2.
+The Docker commands below use Bash. On Windows, use Bash inside a [Docker-integrated
+WSL 2 Linux distribution](https://docs.docker.com/desktop/features/wsl/), not PowerShell. Teammates just need a browser and the
+trusted HTTPS address of the team's instance.
 For the documented private plain-HTTP installs and restore rehearsals using
 published loopback ports, use Docker Engine server **28 or newer** with the
 default bridge networking. Check the server version with
