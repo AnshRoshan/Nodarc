@@ -112,8 +112,9 @@ test("restored or replaced invitation fragment never reopens the captured flow",
 
 test("bootstrap captures before dynamically importing the application and normal gate owns the session check", async () => {
   const index = await readFile(new URL("../src/index.tsx", import.meta.url), "utf8");
-  assert.match(index, /const invitation = captureBrowserInvitationEntry\(\);\s*void import\("\.\/mount"\)/u);
-  assert.doesNotMatch(index, /^import(?!.*"\.\/invitationClient").*from/mu);
+  assert.match(index, /const invitation = captureBrowserInvitationEntry\(\);\s*const installOffers = createInstallOffers\(window, invitation\);\s*void import\("\.\/mount"\)\.then\(\(\{ mount \}\) => mount\(invitation, installOffers\)\)/u);
+  assert.deepEqual([...index.matchAll(/^import [^\n]+ from "([^"]+)";$/gmu)].map(match => match[1]),
+    ["./invitationClient", "./installOffers"]);
   const gate = await readFile(new URL("../src/AuthGate.tsx", import.meta.url), "utf8");
   assert.match(gate, /if \(snapshot\.kind !== "workspace"\)\s*\{\s*return <InvitationAccount/u);
   assert.match(gate, /<SessionGate initialSignIn=\{snapshot\.signIn\} \/>/u);
