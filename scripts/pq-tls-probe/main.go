@@ -46,7 +46,8 @@ func probe(address, name string, roots *x509.CertPool, version uint16, curves []
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
-	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "ready" {
+	// The backend GET /api/ready returns exactly six bytes, including the LF.
+	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "ready\n" {
 		return 0, fmt.Errorf("HTTPS app readiness did not return HTTP 200 ready")
 	}
 	return state.CurveID, nil
