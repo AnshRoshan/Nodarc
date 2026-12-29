@@ -1,12 +1,9 @@
 import { BRAND } from "./brand.ts";
 import { Box, Button, Flex, Text } from "@chakra-ui/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
 
-type InstallOffer = Event & {
-  prompt(): Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-};
+import type { InstallOffers } from "./installOffers";
 
 function isInstalled(): boolean {
   return window.matchMedia("(display-mode: standalone)").matches ||
@@ -19,7 +16,7 @@ function hasAppleInstallMenu(): boolean {
 
 // In prompt mode this component registers the worker and offers an explicit
 // reload. Do not clear an offered update before the worker has acted.
-function UpdateBanner() {
+function UpdateBanner({ installOffers }: { installOffers: InstallOffers }) {
   const {
     needRefresh: [needRefresh],
     updateServiceWorker,
@@ -30,7 +27,7 @@ function UpdateBanner() {
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState(false);
   const [installed, setInstalled] = useState(isInstalled);
-  const [offer, setOffer] = useState<InstallOffer | null>(null);
+  const { offer, installed: installConfirmed } = useSyncExternalStore(installOffers.subscribe, installOffers.getSnapshot);
   const [installDismissed, setInstallDismissed] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState(false);
@@ -43,33 +40,26 @@ function UpdateBanner() {
       setOffline(true);
       setOfflineDismissed(false);
     };
-    const onOffer = (event: Event) => {
-      event.preventDefault(); // Present the native prompt only on user action.
-      setOffer(event as InstallOffer);
-      setInstallDismissed(false);
-      setInstallError(false);
-    };
     const media = window.matchMedia("(display-mode: standalone)");
     const onMode = () => setInstalled(isInstalled());
-    const onInstalled = () => {
-      setInstalled(true);
-      setOffer(null);
-    };
     window.addEventListener("online", up);
     window.addEventListener("offline", down);
-    window.addEventListener("beforeinstallprompt", onOffer);
-    window.addEventListener("appinstalled", onInstalled);
     if (media.addEventListener) media.addEventListener("change", onMode);
     else media.addListener(onMode);
     return () => {
       window.removeEventListener("online", up);
       window.removeEventListener("offline", down);
-      window.removeEventListener("beforeinstallprompt", onOffer);
-      window.removeEventListener("appinstalled", onInstalled);
       if (media.removeEventListener) media.removeEventListener("change", onMode);
       else media.removeListener(onMode);
     };
   }, []);
+
+  useEffect(() => {
+    if (offer) {
+      setInstallDismissed(false);
+      setInstallError(false);
+    }
+  }, [offer]);
 
   useEffect(() => {
     if (!needRefresh) {
@@ -95,7 +85,7 @@ function UpdateBanner() {
   }
 
   async function install() {
-    if (!offer || installPending.current) return;
+    if (!offer || installPending.current || !installOffers.claim(offer)) return;
     const current = offer;
     installPending.current = true;
     setInstalling(true);
@@ -104,16 +94,16 @@ function UpdateBanner() {
       await current.prompt();
       await current.userChoice;
     } catch {
-      setInstallError(true);
+      if (installOffers.getSnapshot().offer === current) setInstallError(true);
     } finally {
-      // A native offer cannot be used twice, even if dismissed or rejected.
-      setOffer((latest) => latest === current ? null : latest);
+      // Never retry the consumed native offer or retire a newer browser offer.
+      installOffers.retire(current);
       installPending.current = false;
       setInstalling(false);
     }
   }
 
-  const canInstall = !installed && !installDismissed &&
+  const canInstall = !installed && !installConfirmed && !installDismissed &&
     (offer !== null || hasAppleInstallMenu() || installError || installing);
   // Dismissing one notification never suppresses a different notification.
   // An offline dismissal lasts only until the next offline interval; a

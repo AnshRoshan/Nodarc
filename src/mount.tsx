@@ -11,18 +11,19 @@ import { createRoot } from "react-dom/client";
 import AuthGate from "./AuthGate";
 import BrowserChrome from "./BrowserChrome";
 import type { InvitationEntry } from "./invitationRecipient";
+import type { InstallOffers } from "./installOffers";
 import "./index.css";
 import theme from "./theme";
 import UpdateBanner from "./UpdateBanner";
 
-export function mount(invitation: InvitationEntry) {
+export function mount(invitation: InvitationEntry, installOffers: InstallOffers) {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <ColorModeScript initialColorMode={theme.config.initialColorMode} />
       <ChakraProvider theme={theme}>
         <BrowserChrome />
         <AuthGate invitation={invitation}>
-          <UpdateBanner />
+          <UpdateBanner installOffers={installOffers} />
         </AuthGate>
       </ChakraProvider>
     </StrictMode>,
