@@ -28,3 +28,9 @@ an image independently verified to match it.
   → Security before exposing the service.
 - Nodarc is designed to sit behind HTTPS (set `COOKIE_SECURE=1`). Reports that
   rely on running it over plain HTTP on an untrusted network are out of scope.
+
+## Message confidentiality
+
+Nodarc trusts the server with message contents. See the [confidential
+conversation design](docs/confidential-conversations.md) for the current
+boundaries and the review required before offering end-to-end encryption.
