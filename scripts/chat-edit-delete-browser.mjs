@@ -1,6 +1,7 @@
 // Optional mounted regression: NODE_PATH=<app and test modules> node scripts/chat-edit-delete-browser.mjs
 // Requires esbuild, Playwright and local Chromium; synthetic transport only.
 import assert from "node:assert/strict";
+import { assertAvailableMessageMenuRoom, assertMessageMenuGeometry } from "./message-menu-browser-geometry.mjs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,8 +58,8 @@ const bundle = await build({
 const browser=await chromium.launch({headless:true,...(process.env.CORTEX_TEST_CHROMIUM
   ? {executablePath:process.env.CORTEX_TEST_CHROMIUM}:{})});
 try {
-  for(const mode of ["malformed","refused"]){
-    const group=mode==="malformed",page=await browser.newPage({viewport:{width:group?390:1280,height:800},serviceWorkers:"block"});
+  for(const [mode,width] of [["malformed",320],["malformed",390],["refused",1280]]){
+    const group=mode==="malformed",page=await browser.newPage({viewport:{width,height:800},hasTouch:group,serviceWorkers:"block"});
     try {
       const url="https://chat.example.invalid/"+(group?"group":"dm"),errors=[],unexpected=[];
       page.on("pageerror",e=>errors.push(e.message));
@@ -78,8 +79,77 @@ try {
       await page.goto(url);await page.addScriptTag({content:bundle.outputFiles[0].text});
       await page.evaluate(mode=>{globalThis.fixture.mode=mode},mode);
       const row=page.locator('[data-chat-row="1"]'),composer=page.locator("textarea"),
-        edit=row.getByRole("button",{name:"Edit message",exact:true}),save=page.getByRole("button",{name:"Save edit",exact:true});
-      await row.waitFor();await composer.fill("Ordinary separate draft");await edit.click();await save.waitFor();
+        more=row.getByRole("button",{name:"Message actions for message 1",exact:true}),
+        menu=page.getByRole("menu"),
+        edit=menu.getByRole("menuitem",{name:"Edit message",exact:true}),save=page.getByRole("button",{name:"Save edit",exact:true});
+      // Check the actual controlled DOM node, not only getByRole: aria-hidden
+      // or opacity:0 alone must not make an invisible menu seem dismissed.
+      async function assertClosedDOM(){
+        const id=await more.getAttribute("aria-controls");
+        assert.ok(id);
+        await page.waitForFunction(menuId=>{
+          const trigger=document.querySelector('[data-chat-row="1"] button[aria-label="Message actions for message 1"]');
+          const exact=document.getElementById(menuId);
+          return trigger?.getAttribute("aria-expanded")==="false"&&!!exact&&
+            exact.getAttribute("aria-hidden")==="true"&&getComputedStyle(exact).display==="none"&&
+            exact.getClientRects().length===0&&!exact.contains(document.activeElement)&&
+            Array.from(exact.querySelectorAll("button,[tabindex]")).every(el=>el.getClientRects().length===0);
+        },id);
+      }
+      await row.waitFor();
+      // No persistent Reply/Pin/Edit/Delete controls. Keyboard opening and
+      // Escape must not send, edit or delete anything.
+      assert.equal(await row.getByRole("button",{name:"Edit message",exact:true}).count(),0);
+      if(group){
+        const touchTarget=await more.boundingBox();
+        assert.ok(touchTarget&&touchTarget.width>=44&&touchTarget.height>=44);
+      }
+      await assertAvailableMessageMenuRoom(more);
+      await more.focus();await more.press("Enter");await menu.waitFor();
+      await page.waitForFunction(()=>{
+        const el=document.activeElement?.closest('[role="menu"]');
+        return !!el&&Math.abs(el.getBoundingClientRect().width-el.offsetWidth)<0.5;
+      });
+      assert.equal(await page.evaluate(()=>matchMedia("(hover: none), (any-pointer: coarse)").matches),group);
+      const bounds=await menu.boundingBox(),viewport=page.viewportSize();
+      assert.ok(bounds&&viewport&&bounds.width>=(group?264:212)&&bounds.width<=(group?272:220));
+      assert.ok(bounds.height<=(group?352:276));
+      assert.ok(bounds.x>=-1&&bounds.y>=-1&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1);
+      await assertMessageMenuGeometry(page,more);
+      const reactionBounds=await menu.getByRole("menuitem",{name:"React with 👍",exact:true}).boundingBox();
+      const editBounds=await edit.boundingBox();
+      assert.ok(reactionBounds&&editBounds);
+      if(group){
+        assert.ok(reactionBounds.width>=43.5&&reactionBounds.height>=43.5&&editBounds.height>=43.5);
+      }else{
+        assert.ok(reactionBounds.width>=32&&reactionBounds.width<=36&&reactionBounds.height>=32&&reactionBounds.height<=36);
+        assert.ok(editBounds.height>=32&&editBounds.height<=36);
+      }
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1");
+      await more.press("ArrowDown");await menu.waitFor();
+      // Visible isn't necessarily keyboard-focused: Chakra enters its menu
+      // after opening. Test Tab from a genuinely focused menu first.
+      await page.waitForFunction(()=>!!document.activeElement?.closest('[role="menu"]'));
+      await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      await page.waitForFunction(()=>!document.activeElement?.closest('[role="menu"]'));
+      // Tab can also reach the still-focused trigger during that handoff.
+      // Deliberately focus it while expanded and verify native traversal.
+      await more.press("ArrowDown");await menu.waitFor();
+      await page.waitForFunction(()=>{
+        const el=document.activeElement?.closest('[role="menu"]');
+        return !!el&&Math.abs(el.getBoundingClientRect().width-el.offsetWidth)<0.5;
+      });
+      await more.focus();
+      assert.equal(await more.evaluate(el=>document.activeElement===el),true);
+      await more.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
+        !document.activeElement?.closest('[role="menu"]'));
+      await more.click();await menu.waitFor();await assertMessageMenuGeometry(page,more);
+      await composer.click();await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
+      await composer.fill("Ordinary separate draft");await more.click();await edit.click();await save.waitFor();
+      await page.waitForFunction(()=>document.activeElement===document.querySelector("textarea"));
       await composer.fill("Attempted edit");
       await save.click();
       const refresh=page.getByRole("button",{name:"Refresh conversation",exact:true});
@@ -106,7 +176,8 @@ try {
 
       await page.evaluate(mode=>{globalThis.fixture.mode=mode},mode);
       async function confirmDelete(){
-        await row.getByRole("button",{name:"Delete message",exact:true}).click();
+        await more.click();
+        await menu.getByRole("menuitem",{name:"Delete message",exact:true}).click();
         await page.getByRole("alertdialog").getByRole("button",{name:"Delete",exact:true}).click();
       }
       await confirmDelete();
@@ -114,7 +185,9 @@ try {
       await review.waitFor();
       await page.getByText(group?"Message deletion was not confirmed.":"The delete was refused.",{exact:false}).waitFor();
       assert.equal(await row.count(),1);
-      assert.equal(await row.getByRole("button",{name:"Delete message",exact:true}).isDisabled(),true);
+      await more.click();
+      assert.equal(await menu.getByRole("menuitem",{name:"Delete message",exact:true}).isDisabled(),true);
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.deletes),1);
       await review.click();await page.getByText("Could not review the message deletion.",{exact:false}).waitFor();
       assert.equal(await row.count(),1);

@@ -1,4 +1,4 @@
-import { Box, Button, Center, Flex, HStack, IconButton, Text, Tooltip, VStack } from "@chakra-ui/react";
+import { Box, Button, Center, Flex, HStack, IconButton, MenuItem, Text, Tooltip, VStack } from "@chakra-ui/react";
 import { useEffect, useRef } from "react";
 import { VscPinned, VscPin } from "react-icons/vsc";
 import type { GroupPinControls } from "./useGroupPins";
@@ -14,14 +14,14 @@ export function GroupPinsToggle({controls}:{controls:GroupPinControls}) {
   );
 }
 
-export function GroupPinMessageButton({controls,messageId}:{controls:GroupPinControls;messageId:number}) {
+export function GroupPinMessageItem({controls,messageId}:{controls:GroupPinControls;messageId:number}) {
   const {snapshot,busy}=controls.state;
   if(!controls.available||!snapshot?.canManage)return null;
   const pinned=snapshot.pins.some(p=>p.messageId===messageId);
   return (
-    <IconButton size="xs" variant="ghost" color="ink.subtle" icon={pinned?<VscPinned/>:<VscPin/>}
-      aria-label={`${pinned?"Unpin":"Pin"} message ${messageId}`} title={pinned?"Unpin message":"Pin message"}
-      isDisabled={busy} onClick={()=>controls.choose(messageId,"message")} />
+    <MenuItem type="button" borderRadius="md" icon={pinned?<VscPinned/>:<VscPin/>}
+      aria-label={`${pinned?"Unpin":"Pin"} message ${messageId}`}
+      isDisabled={busy} onClick={()=>controls.choose(messageId,"message")}>{pinned?"Unpin message":"Pin message"}</MenuItem>
   );
 }
 
