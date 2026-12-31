@@ -136,13 +136,36 @@ try {
       // Tab can also reach the still-focused trigger during that handoff.
       // Deliberately focus it while expanded and verify native traversal.
       await more.press("ArrowDown");await menu.waitFor();
-      await page.waitForFunction(()=>{
-        const el=document.activeElement?.closest('[role="menu"]');
-        return !!el&&Math.abs(el.getBoundingClientRect().width-el.offsetWidth)<0.5;
-      });
+      // Chakra refocuses the active menu item on each opening animation
+      // update. Near-final geometry is sufficient for bounding-box checks,
+      // but not for an intentional focus change while the menu remains open.
+      const expandedMenu=await more.getAttribute("aria-controls");
+      assert.ok(expandedMenu);
+      await page.waitForFunction(async id=>{
+        const settled=()=>{
+          const el=document.getElementById(id);
+          if(!el||!el.contains(document.activeElement))return false;
+          const css=getComputedStyle(el);
+          return css.transform==="none"&&css.opacity==="1"&&
+            el.getAnimations().every(animation=>animation.playState!=="running"&&!animation.pending);
+        };
+        if(!settled())return false;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        return settled();
+      },expandedMenu);
       await more.focus();
-      assert.equal(await more.evaluate(el=>document.activeElement===el),true);
+      assert.equal(await more.evaluate(el=>document.activeElement===el&&el.getAttribute("aria-expanded")==="true"),true);
+      // Confirm that the real browser-generated Tab arrived on the expanded
+      // trigger, not on a menu item that Chakra may have refocused.
+      await more.evaluate(el=>{
+        globalThis.fixture.expandedTriggerTab=false;
+        el.addEventListener("keydown",event=>{
+          globalThis.fixture.expandedTriggerTab=event.isTrusted&&event.key==="Tab"&&
+            event.target===el&&el.getAttribute("aria-expanded")==="true";
+        },{capture:true,once:true});
+      });
       await more.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      assert.equal(await page.evaluate(()=>globalThis.fixture.expandedTriggerTab),true);
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
         !document.activeElement?.closest('[role="menu"]'));
       await more.click();await menu.waitFor();await assertMessageMenuGeometry(page,more);
