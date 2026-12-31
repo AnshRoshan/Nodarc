@@ -30,6 +30,7 @@ export default function ConversationAlertControl({ mode, disabled, onChange }: {
   const selectedRadio = useRef<HTMLInputElement>(null);
   const backwardsTab = useRef(false);
   const [open, setOpen] = useState(false);
+  const visible = open && !disabled;
 
   useLayoutEffect(() => {
     if (disabled) setOpen(false);
@@ -51,7 +52,7 @@ export default function ConversationAlertControl({ mode, disabled, onChange }: {
       if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
     }}>
       <Popover isLazy placement="bottom-end" strategy="fixed"
-        isOpen={open && !disabled} onOpen={() => { if (!disabled) setOpen(true); }}
+        isOpen={visible} onOpen={() => { if (!disabled) setOpen(true); }}
         onClose={() => { backwardsTab.current = false; setOpen(false); }}
         initialFocusRef={selectedRadio} returnFocusOnClose={false} closeOnEsc={false}
       >
@@ -65,6 +66,11 @@ export default function ConversationAlertControl({ mode, disabled, onChange }: {
         {/* No portal or focus trap: the checked radio is a native tab stop
             between the bell and the next header control. */}
         <PopoverContent aria-label="Conversation alert mode"
+          // The motion section can outlive its lazy children. Do not rely
+          // on an opacity/visibility animation completing to hide the real
+          // closed panel or remove its remaining native tab stops.
+          style={visible ? undefined : { display: "none" }}
+          aria-hidden={!visible ? true : undefined}
           w="min(230px, calc(100vw - 16px))" p={3}
           onKeyDown={event => {
             if (event.key === "Tab") backwardsTab.current = event.shiftKey;
@@ -86,9 +92,9 @@ export default function ConversationAlertControl({ mode, disabled, onChange }: {
                 _hover={{ bg: "surface.hover" }} _focusWithin={{ bg: "surface.hover" }}>
                 <input type="radio" name={radioName} value={value}
                   ref={mode === value ? selectedRadio : undefined}
-                  checked={mode === value} disabled={disabled}
+                  checked={mode === value} disabled={!visible}
                   style={{ accentColor: "var(--chakra-colors-brand-400)" }}
-                  onChange={() => { if (!disabled) onChange(value); }}
+                  onChange={() => { if (visible) onChange(value); }}
                 />
                 <Text fontSize="sm">{labels[value]}</Text>
               </Flex>

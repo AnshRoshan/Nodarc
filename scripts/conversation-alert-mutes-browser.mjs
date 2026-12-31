@@ -203,6 +203,37 @@ try {
       const popup=page.getByRole("dialog",{name:"Conversation alert mode",exact:true});
       const radio=mode=>popup.getByRole("radio",{name:labels[mode],exact:true});
       const bellFocused=()=>page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")?.startsWith("Conversation alerts for this visit:"));
+      const alertOptionsClosed=async phase=>{
+        try {
+          await popup.waitFor({state:"hidden"});
+          // Check the actual DOM section as well as the accessible locator.
+          // Opacity zero or a hidden positioner is not sufficient if the
+          // inner motion element overrides visibility during its exit.
+          await page.waitForFunction(()=>[...document.querySelectorAll('[aria-label="Conversation alert mode"]')].every(el=>{
+            const r=el.getBoundingClientRect();
+            return getComputedStyle(el).display==="none" && r.width===0 && r.height===0;
+          }));
+          assert.equal(await bell.getAttribute("aria-expanded"),"false");
+        } catch(error) {
+          const state=await page.evaluate(()=>{
+            const brief=el=>{
+              if(!el)return null;
+              const style=getComputedStyle(el);
+              return {tag:el.tagName,role:el.getAttribute("role"),label:el.getAttribute("aria-label")?.slice(0,100),
+                expanded:el.getAttribute("aria-expanded"),hidden:el.getAttribute("aria-hidden"),
+                display:style.display,visibility:style.visibility,opacity:style.opacity};
+            };
+            return {
+              bell:brief(document.querySelector('button[aria-label^="Conversation alerts for this visit:"]')),
+              focus:brief(document.activeElement),
+              panels:[...document.querySelectorAll('[aria-label="Conversation alert mode"]')].slice(0,4)
+                .map(el=>({...brief(el),parent:brief(el.parentElement),children:el.childElementCount}))
+            };
+          }).catch(()=>({unavailable:true}));
+          console.error("Synthetic alert popup close failure",width,phase,JSON.stringify(state));
+          throw error;
+        }
+      };
       const openAlertOptions=async (key="Enter")=>{
         const current=(await bell.getAttribute("aria-label")).split(": ").at(-1);
         await press(bell,key);
@@ -222,7 +253,7 @@ try {
         await modeIs(mode);
         assert.equal(await option.isChecked(),true);
         await press(option,"Escape");
-        await popup.waitFor({state:"hidden"});
+        await alertOptionsClosed("selection Escape");
         await bellFocused();
       };
       await press(page.getByRole("button",{name:"Chat",exact:true}));
@@ -235,15 +266,15 @@ try {
       // reverse Tab returns to the bell through the native radio tab stop.
       await openAlertOptions("Space");
       await page.keyboard.press("Escape");
-      await popup.waitFor({state:"hidden"}); await bellFocused();
+      await alertOptionsClosed("Escape"); await bellFocused();
       await openAlertOptions();
       await page.keyboard.press("Tab");
-      await popup.waitFor({state:"hidden"});
+      await alertOptionsClosed("Tab");
       const clear=page.getByRole("button",{name:"Clear conversation",exact:true});
       assert.equal(await clear.evaluate(el=>document.activeElement===el),true,"Tab did not reach the next header control");
       await openAlertOptions();
       await page.keyboard.press("Shift+Tab");
-      await popup.waitFor({state:"hidden"}); await bellFocused();
+      await alertOptionsClosed("Shift+Tab"); await bellFocused();
       await pressed(false);
       await change(page,[["g:10","North first alert",2],["g:20","South first alert",3]]);
       await toast("North first alert").waitFor();await toast("South first alert").waitFor();
