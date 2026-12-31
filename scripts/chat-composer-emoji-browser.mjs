@@ -89,10 +89,26 @@ try {
           return el?.value===value&&document.activeElement===el&&el.selectionStart===caret&&el.selectionEnd===caret;
         },{value,caret});
       }
+      async function assertPickerClosed(){
+        // Keep the original all-menu hidden assertion. Also inspect the exact
+        // controlled node: an empty or aria-hidden but laid-out Motion menu
+        // must not remain hit-testable or contain keyboard focus.
+        await menu.waitFor({state:"hidden"});
+        const id=await picker.getAttribute("aria-controls");
+        assert.ok(id);
+        await page.waitForFunction(id=>{
+          const trigger=document.querySelector('button[aria-label="Insert emoji"]');
+          const exact=document.getElementById(id);
+          return trigger?.getAttribute("aria-controls")===id&&trigger.getAttribute("aria-expanded")==="false"&&
+            !!exact&&exact.getAttribute("aria-hidden")==="true"&&getComputedStyle(exact).display==="none"&&
+            exact.getClientRects().length===0&&!exact.contains(document.activeElement)&&
+            Array.from(exact.querySelectorAll("button,[tabindex]")).every(el=>el.getClientRects().length===0);
+        },id);
+      }
       async function mousePick(name){
         await picker.click();
         await menu.getByRole("menuitem",{name,exact:true}).click();
-        await menu.waitFor({state:"hidden"});
+        await assertPickerClosed();
       }
       // Native selection, real mouse activation and exact UTF-16 caret.
       await composer.fill("left🧪right");await select(6);
@@ -109,7 +125,7 @@ try {
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Grinning face");
       await first.press("ArrowDown");
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Face with tears of joy");
-      await second.press("Enter");await menu.waitFor({state:"hidden"});
+      await second.press("Enter");await assertPickerClosed();
       await waitCaret("left🧪❤️😂",10);
       // Replacing a selected emoji with itself still collapses the caret.
       await select(8,10);await mousePick("Face with tears of joy");
@@ -119,7 +135,7 @@ try {
       await page.mouse.move(2,2);
       await select(1,3);await composer.press("Shift+Tab");await picker.press("ArrowDown");
       await first.waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Grinning face");
-      await first.press("Escape");await menu.waitFor({state:"hidden"});
+      await first.press("Escape");await assertPickerClosed();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Insert emoji");
       assert.equal(await composer.inputValue(),"left🧪❤️😂");
       assert.deepEqual(await composer.evaluate(el=>[el.selectionStart,el.selectionEnd]),[1,3]);
@@ -134,12 +150,14 @@ try {
       assert.equal(await page.evaluate(()=>globalThis.fixture.writes.length),0);
 
       // Reply and edit stay in their current modes; insertion doesn't send.
-      await page.getByRole("button",{name:"Reply to message 1",exact:true}).click();
+      await page.getByRole("button",{name:"Message actions for message 1",exact:true}).click();
+      await page.getByRole("menuitem",{name:"Reply to message 1",exact:true}).click();
       await composer.fill("a🧪b");await select(1,3);await mousePick("Thumbs up");await waitCaret("a👍b",3);
       await page.getByRole("button",{name:"Send reply",exact:true}).waitFor();
       await page.getByRole("button",{name:"Cancel reply",exact:true}).click();
       await composer.fill("Separate ordinary draft");
-      await page.locator('[data-chat-row="2"]').getByRole("button",{name:"Edit message",exact:true}).click();
+      await page.getByRole("button",{name:"Message actions for message 2",exact:true}).click();
+      await page.getByRole("menuitem",{name:"Edit message",exact:true}).click();
       assert.equal(await composer.inputValue(),"Own fixture");
       await select(0,3);await mousePick("Sparkles");await waitCaret("✨ fixture",1);
       await page.getByRole("button",{name:"Save edit",exact:true}).waitFor();
