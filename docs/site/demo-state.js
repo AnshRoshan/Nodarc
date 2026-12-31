@@ -19,12 +19,14 @@ const initialBrief="# Launch brief\n\nGoal: Make the first week feel welcoming.\
 const message=(id,author,body,time,replyTo=null)=>({id,author,body,time,replyTo});
 export function createDemo(){
   return {
-    route:"launch",nextMessage:9,nextNote:4,
+    route:"launch",nextMessage:11,nextNote:4,
     threads:{
       launch:[
-        message(1,"mira","The launch brief is ready. Let’s agree on the first-week plan before Friday.","10:02"),
+        {...message(1,"mira","The launch brief is ready. Let’s agree on the first-week plan before Friday.","10:02"),file:"brief"},
         message(2,"sam","I added the handoff checklist to the brief. The key question is what a new teammate sees first.","10:06"),
         message(3,"mira","Good call. Start with a welcome message and let the team find its own rhythm.","10:10",2),
+        message(9,"ari","I can draft that welcome. Is there anything we should point people to first?","10:14"),
+        message(10,"sam","The idea board. Everyone can leave a note before we meet on Friday.","10:16"),
       ],
       general:[
         message(4,"sam","Morning! Coffee is on, and the studio board is open.","09:05"),
