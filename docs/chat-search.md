@@ -63,6 +63,17 @@ runs a search. Use **Search older messages** to scan another candidate window.
 Closing the dialog clears the term and results. Plain-text snippets are not
 links to unverified messages.
 
+Each fetched match shows its creation time in the browser's local timezone.
+**Filter fetched matches** narrows only the already returned literal-search
+snapshots by displayed author label and inclusive local calendar dates. Equal
+display labels are grouped; they are not unique identities. Filtering does
+not make another request or modify the candidate cursor; **Search older
+messages** remains available when a filtered page has no matches. The count
+distinguishes displayed matches, fetched matches and messages scanned, not a
+conversation-wide result total. A new search resets the filters. Filtering a
+match out of the list closes its open context. Attachment presence is not
+inferred from partial excerpts.
+
 - Create one instance for the keyed authenticated conversation incarnation,
   with viewer, resolved organization, exact group/DM target, live scope guard
   and abort signal. Dispose on account, organization, conversation or access
