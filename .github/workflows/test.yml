@@ -87,3 +87,15 @@ jobs:
           node --experimental-strip-types --test "${tests[@]}"
       - run: npm run check
       - run: npm run build
+      - name: Install pinned mounted-chat browser tooling
+        env:
+          NODARC_MOUNTED_UI_DEPS: ${{ runner.temp }}/nodarc-mounted-chat
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: |
+          npm install --prefix "$NODARC_MOUNTED_UI_DEPS" --no-save --ignore-scripts --no-audit --no-fund playwright@1.62.1 esbuild@0.25.12
+          "$NODARC_MOUNTED_UI_DEPS/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify mounted chat navigation and unread filters
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/conversation-alert-mutes-browser.mjs

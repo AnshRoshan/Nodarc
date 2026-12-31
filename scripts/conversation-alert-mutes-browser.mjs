@@ -41,6 +41,11 @@ const origin = "https://navigation.example.invalid";
 const start = origin + "/north-quarterly-plan";
 const progress = s => console.log("PASS " + s);
 const chat = page => page.getByRole("navigation",{name:"Conversations",exact:true});
+// Conversation buttons include their preview/sender and presence in their
+// accessible names. Match the exact rendered title, not a substring of that
+// composite name: a group preview may mention the same name as a DM title.
+const conversationRow = (page, title) => chat(page).getByRole("button")
+  .filter({has:page.getByText(title,{exact:true})});
 const files = page => page.getByRole("navigation",{name:"Files",exact:true});
 const file = (page, slug) => files(page).getByText(slug+".txt",{exact:true});
 const groupInput = page => page.getByPlaceholder("Message the group…",{exact:true});
@@ -53,7 +58,7 @@ async function assertReady(page,input,value="") {
     return !!el && !el.disabled && el.value===value;
   },[await input.getAttribute("placeholder"),value]);
 }
-async function browserPage(width) {
+async function browserPage(width, sidebarWidth) {
   const context=await browser.newContext({viewport:{width,height:860},serviceWorkers:"block"});
   const page=await context.newPage(); page.setDefaultTimeout(15000);
   const errors=[], attempted=[];
@@ -65,6 +70,8 @@ async function browserPage(width) {
   });
   await page.routeWebSocket("**/*",ws=>ws.close());
   await page.goto(start);
+  if (sidebarWidth != null)
+    await page.evaluate(w => localStorage.setItem("cortex-sidebar-w", JSON.stringify(w)), sidebarWidth);
   await page.addScriptTag({content:result.outputFiles[0].text});
   await file(page,"north-quarterly-plan").waitFor();
   return {context,page,errors,attempted};
@@ -82,7 +89,7 @@ async function showList(page){
 async function selectChat(page,kind,name){
   await showList(page);
   await chat(page).getByRole("button",{name:kind==="group"?"Groups":"People",exact:true}).click();
-  await chat(page).getByRole("button",{name}).click();
+  await conversationRow(page,name).click();
   await assertReady(page,kind==="group"?groupInput(page):dmInput(page));
 }
 async function refresh(page){
@@ -95,7 +102,90 @@ async function change(page,changes){
   await page.evaluate(changes=>changes.forEach(([key,body,unread])=>window.qaFixture.update(key,body,unread)),changes);
   await refresh(page);
 }
+// Exercise the real sidebar and detail pane, not the static Pages demo.
+async function unreadFilterAcceptance(width, sidebarWidth) {
+  const {context,page,errors,attempted}=await browserPage(width,sidebarWidth);
+  try {
+    await press(page.getByRole("button",{name:"Chat",exact:true}));
+    await selectChat(page,"group","North space");
+    await showList(page);
+    await refresh(page);
+    const nav=chat(page);
+    const filters=nav.getByRole("group",{name:"Conversation filters",exact:true});
+    const choose=label=>filters.getByRole("button",{name:label,exact:true});
+    const north=conversationRow(page,"North space");
+    const south=conversationRow(page,"South space");
+    const peer=conversationRow(page,"Peer Example");
+    const personal=conversationRow(page,"Personal");
+    const markers=()=>page.evaluate(()=>Object.keys(localStorage)
+      .filter(key=>key.startsWith("cortex-chat-read-v2:")).sort()
+      .map(key=>[key,localStorage.getItem(key)]));
+    await press(choose("Unread"),"Space");
+    assert.equal(await choose("Unread").getAttribute("aria-pressed"),"true");
+    assert.equal(await choose("Unread").evaluate(el=>el===document.activeElement),true);
+    await nav.getByText("No unread chats.",{exact:true}).waitFor();
+    assert.equal(await north.count(),0);
+    assert.equal(await peer.count(),0);
+
+    // Newly observed activity may add either kind while the user is filtering.
+    await change(page,[["g:20","South unread",3],["dm:2","Peer unread",2]]);
+    await south.waitFor(); await peer.waitFor();
+    assert.equal(await north.count(),0);
+    assert.equal(await personal.count(),0);
+    assert.equal(await south.getByText("3",{exact:true}).count(),1);
+    assert.equal(await peer.getByText("2",{exact:true}).count(),1);
+    const before=await markers();
+    assert.ok(before.length>0,"read marker fixture was not initialized");
+    const search=nav.getByRole("textbox",{name:"Search conversations or people"});
+    await search.fill("South");
+    await south.waitFor();
+    assert.equal(await peer.count(),0);
+    await search.fill("fixture unmatched");
+    await nav.getByText("No unread chats match your search.",{exact:true}).waitFor();
+    await search.fill("");
+    await south.waitFor(); await peer.waitFor();
+
+    // The filter never retargets the current conversation or changes its
+    // unread markers, and changing back restores the original list behavior.
+    await press(choose("People"));
+    await peer.waitFor();assert.equal(await south.count(),0);
+    await press(choose("Groups"));
+    await south.waitFor(); await north.waitFor(); await personal.waitFor();
+    assert.equal(await peer.count(),0);
+    assert.equal(await north.getAttribute("aria-current"),"true");
+    await press(choose("All"));
+    await peer.waitFor(); await south.waitFor(); await north.waitFor();
+    await press(choose("Unread"),"Space");
+    assert.deepEqual(await markers(),before,"filter selection or search changed a read marker");
+    assert.equal(await choose("Unread").getAttribute("aria-pressed"),"true");
+    assert.equal(await choose("Unread").evaluate(el=>el===document.activeElement),true);
+    assert.equal(await filters.evaluate(el=>{
+      const parent=el.closest("nav").getBoundingClientRect();
+      const boxes=[...el.querySelectorAll("button")].map(button=>button.getBoundingClientRect());
+      return boxes.length===4 && boxes.every(box=>box.width>0 && box.height>0 &&
+        box.left>=parent.left && box.right<=parent.right+1 &&
+        box.left>=0 && box.right<=innerWidth+1);
+    }),true,"filter row overflows the conversation sidebar");
+
+    // A fresh projection with no unread activity removes the rows rather than
+    // leaving stale phantom unread counts. The selection remains North.
+    await change(page,[["g:20","South caught up",0],["dm:2","Peer caught up",0]]);
+    await nav.getByText("No unread chats.",{exact:true}).waitFor();
+    assert.equal(await south.count(),0); assert.equal(await peer.count(),0);
+    assert.deepEqual(await markers(),before,"filtering the refreshed overview advanced a marker");
+    const openCurrent=nav.getByRole("button",{name:"Open current conversation",exact:true});
+    if(await openCurrent.isVisible())await press(openCurrent);
+    await assertReady(page,groupInput(page));
+    await page.getByText("Group fixture message 10",{exact:true}).waitFor();
+    await noLeaks(page,errors,attempted);
+    progress(width+"px"+(sidebarWidth?" at "+sidebarWidth+"px sidebar":"")+
+      " actual positive-only Unread filter, live update, search, current selection, read-marker purity, keyboard and fit");
+  } finally { await context.close(); }
+}
+
 try {
+  for(const [width,sidebarWidth] of [[320,undefined],[1280,180]])
+    await unreadFilterAcceptance(width,sidebarWidth);
   for(const width of [390,1280]){
     const {context,page,errors,attempted}=await browserPage(width);
     try{
@@ -109,7 +199,7 @@ try {
           .some(b=>!b.disabled&&b.getAttribute("aria-pressed")===String(expected)),expected);
       };
       await press(page.getByRole("button",{name:"Chat",exact:true}));
-      await selectChat(page,"group",/North space/);
+      await selectChat(page,"group","North space");
       await pressed(false);
       assert.ok(await mute.evaluate(b=>b.getBoundingClientRect().right<=window.innerWidth+1));
       await change(page,[["g:10","North first alert",2],["g:20","South first alert",3]]);
@@ -131,9 +221,9 @@ try {
 
       // An independently selected DM is not muted. Inactive group unread
       // counts and passive inbox entries retain the muted activity.
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
       await showList(page);await chat(page).getByRole("button",{name:"Groups",exact:true}).click();
-      const north=chat(page).getByRole("button",{name:/North space/});
+      const north=conversationRow(page,"North space");
       assert.match(await north.textContent(),/North muted activity/);
       assert.equal(await north.getByText("7",{exact:true}).count(),1);
       await page.getByRole("button",{name:"Notifications",exact:true}).click();
@@ -141,9 +231,9 @@ try {
       await inbox.getByText("North muted activity",{exact:true}).waitFor();
       await inbox.getByRole("button",{name:"Close notifications",exact:true}).click();
       await inbox.waitFor({state:"hidden"});
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
       await mute.click();await pressed(true);
-      await selectChat(page,"group",/North space/);await pressed(true);
+      await selectChat(page,"group","North space");await pressed(true);
       await mute.click();await pressed(false);
       await refresh(page);
       assert.equal(await toast("North muted activity").count(),0,"unmute replayed a watermark");
@@ -179,13 +269,13 @@ try {
       // Both types of mute are in memory only; exact account switch reuses
       // the synthetic numeric viewer ID but starts an entirely fresh visit.
       await mute.click();await pressed(true);
-      await selectChat(page,"dm",/Peer Example/);await pressed(true);
+      await selectChat(page,"dm","Peer Example");await pressed(true);
       await page.evaluate(()=>window.qaFixture.switchAccount());
       // The existing global section preference restores the conversation
       // list, not the previous account's current mute state.
       await chat(page).waitFor();
-      await selectChat(page,"group",/North space/);await pressed(false);
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"group","North space");await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
       await mute.click();await pressed(true);
       await showList(page);
       await page.getByRole("button",{name:"Account",exact:true}).click();
@@ -195,21 +285,21 @@ try {
       // the explicit logout action already cleared the in-memory choices.
       // Existing draft purge closes a still-mounted desktop conversation,
       // so reopen via a different conversation before inspecting the DM.
-      await selectChat(page,"group",/North space/);await pressed(false);
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"group","North space");await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
 
       if(width===1280){
         // Exercise a genuine existing roster-loss path: the group details
         // read becomes unavailable when opening its membership panel.
-        await selectChat(page,"group",/South space/);await pressed(false);
+        await selectChat(page,"group","South space");await pressed(false);
         await mute.click();await pressed(true);
         await page.evaluate(()=>window.qaFixture.denyDetail(20,true));
         await page.getByRole("button",{name:"Switch space",exact:true}).click();
         await page.getByRole("button",{name:"South space actions",exact:true}).click();
         await page.getByRole("menuitem",{name:"Manage members…",exact:true}).click();
         await chat(page).getByRole("button",{name:"Groups",exact:true}).click();
-        await chat(page).getByRole("button",{name:/South space/}).waitFor({state:"detached"});
-        await selectChat(page,"group",/North space/);await pressed(false);
+        await conversationRow(page,"South space").waitFor({state:"detached"});
+        await selectChat(page,"group","North space");await pressed(false);
       }
       assert.equal(await page.evaluate(()=>Object.keys(localStorage).some(k=>/mute/i.test(k))),false);
       await noLeaks(page,errors,attempted);
