@@ -36,9 +36,11 @@ export default function ChatImagePreviewDialog({ reference, source, onClose }: {
   onClose: () => void;
 }) {
   const back = useRef<HTMLButtonElement>(null);
+  // Present the preview at its full geometry immediately, including the
+  // Back target; scaling the portal temporarily shrinks the touch area.
   return (
     <Modal isOpen onClose={onClose} initialFocusRef={back} returnFocusOnClose={false}
-      size={{base:"full", md:"xl"}} isCentered scrollBehavior="inside">
+      size={{base:"full", md:"xl"}} motionPreset="none" isCentered scrollBehavior="inside">
       <ModalOverlay />
       <ModalContent minH={{base:"100dvh",md:"auto"}} maxH={{base:"100dvh",md:"90dvh"}}>
         <ModalHeader px={3} py={2}>
