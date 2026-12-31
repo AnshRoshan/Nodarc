@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="title desc">
+<title id="title">Nodarc — your people, your space, your server</title>
+<desc id="desc">Illustrated collaboration workspace with messages, live edits and a shared file, on a self-hosted server. Fictional example, not a screenshot.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#171b2b"/><stop offset="1" stop-color="#2b2850"/></linearGradient>
+ <radialGradient id="aurora"><stop stop-color="#8476ed" stop-opacity=".30"/><stop offset="1" stop-color="#8476ed" stop-opacity="0"/></radialGradient>
+ <linearGradient id="icon" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#9888f0"/><stop offset="1" stop-color="#5246b6"/></linearGradient>
+ <linearGradient id="pane" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#30354b"/><stop offset="1" stop-color="#222738"/></linearGradient>
+ <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse"><path d="M26 0H0V26" fill="none" stroke="#a4a5c4" stroke-width="1" stroke-opacity=".085"/></pattern>
+ <filter id="shadow" x="-15%" y="-20%" width="135%" height="155%"><feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#101322" flood-opacity=".6"/></filter>
+ <clipPath id="edges"><rect x="1" y="1" width="1198" height="428" rx="22"/></clipPath>
+</defs>
+<g clip-path="url(#edges)">
+ <rect x="1" y="1" width="1198" height="428" rx="22" fill="url(#bg)"/>
+ <rect x="1" y="1" width="1198" height="428" rx="22" fill="url(#grid)"/>
+ <ellipse cx="875" cy="205" rx="565" ry="340" fill="url(#aurora)"/>
+ <g fill="none" stroke="#9687ec" stroke-opacity=".22"><circle cx="853" cy="210" r="250"/><circle cx="853" cy="210" r="295" stroke-dasharray="4 12"/><ellipse cx="853" cy="210" rx="327" ry="132" transform="rotate(-20 853 210)"/></g>
+ <g fill="#c7bdff"><circle cx="1105" cy="74" r="3"/><circle cx="560" cy="103" r="2.5"/><circle cx="1092" cy="375" r="4"/></g>
+ <g transform="translate(49 44)">
+  <rect width="48" height="48" rx="13" fill="url(#icon)"/>
+  <path d="M11 32Q24 2 37 32" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  <g fill="#fff"><circle cx="11" cy="32" r="3.4"/><circle cx="24" cy="15.8" r="3.4"/><circle cx="37" cy="32" r="3.4"/></g>
+ </g>
+ <g font-family="Arial, Helvetica, sans-serif">
+  <text x="113" y="76" font-size="25" font-weight="700" fill="#f5f4fd">Nodarc</text>
+  <text x="50" y="127" font-size="15" font-weight="700" letter-spacing="2.6" fill="#c8bfff">SELF-HOSTED COLLABORATION</text>
+  <text x="48" y="191" font-size="59" letter-spacing="-1.6" font-weight="700" fill="#f5f4fd">Your people.</text>
+  <text x="48" y="255" font-size="59" letter-spacing="-1.6" font-weight="700" fill="#f5f4fd">Your space.</text>
+  <text x="48" y="319" font-size="59" letter-spacing="-1.6" font-weight="700" fill="#b5a7ff">Your server.</text>
+  <path d="M51 347H456" stroke="#ada0f8" opacity=".32"/>
+  <text x="51" y="376" font-size="17" fill="#d1d3e5">Chat · Shared files · Collaborative editing</text>
+  <text x="51" y="401" font-size="15" fill="#b1b4ce">One workspace, on infrastructure you run.</text>
+ </g>
+
+ <!-- An original, fictional workspace illustration (not an app screenshot). -->
+ <g transform="translate(530 47)" filter="url(#shadow)" font-family="Arial, Helvetica, sans-serif">
+  <rect width="620" height="338" rx="15" fill="#171b29" stroke="#767093" stroke-width="1.5"/>
+  <path d="M1 40H619" stroke="#454a62"/>
+  <circle cx="17" cy="20" r="4" fill="#9b8bea"/><circle cx="31" cy="20" r="4" fill="#a9b2ce" opacity=".7"/><circle cx="45" cy="20" r="4" fill="#a9b2ce" opacity=".35"/>
+  <text x="63" y="26" font-size="14" font-weight="700" fill="#e9e6f8">Field Studio</text>
+  <rect x="455" y="10" width="151" height="21" rx="10.5" fill="#36314a"/><circle cx="469" cy="20.5" r="3" fill="#cabdff"/>
+  <text x="480" y="25" font-size="10" letter-spacing=".3" fill="#ddd4ff">ILLUSTRATIVE SPACE</text>
+  <rect x="1" y="41" width="138" height="296" fill="#222636"/><path d="M139 41V337" stroke="#44485e"/>
+  <g font-size="11" fill="#aeb5ce" font-weight="600" letter-spacing=".8"><text x="17" y="66">CHANNELS</text><text x="17" y="162">SHARED FILES</text></g>
+  <rect x="9" y="80" width="120" height="29" rx="6" fill="#5c4e9a"/>
+  <g fill="#f1edff" font-size="13"><text x="18" y="99"># launch</text><text x="18" y="126" fill="#bfc4d7"># general</text><text x="18" y="190">▤ Launch brief</text><text x="18" y="219" fill="#bfc4d7">◇ Idea board</text></g>
+  <circle cx="29" cy="303" r="12" fill="#9f8be6"/><text x="29" y="307" text-anchor="middle" font-size="12" font-weight="700" fill="#161927">A</text><text x="49" y="301" font-size="12" font-weight="700" fill="#e4e5f0">Ari</text><text x="49" y="316" font-size="10" fill="#aeb5ce">Team member</text>
+  <g transform="translate(150 54)">
+   <text x="8" y="12" font-size="13" fill="#b1aed0">CONVERSATION</text>
+   <text x="8" y="40" font-size="22" font-weight="700" fill="#f2f1fb"># launch planning</text>
+   <path d="M8 54h250" stroke="#454a62"/>
+   <circle cx="25" cy="81" r="14" fill="#7361ce"/><text x="25" y="85" font-size="13" fill="#fff" text-anchor="middle" font-weight="700">M</text>
+   <text x="48" y="76" font-size="13" font-weight="700" fill="#f5f4fd">Mira</text><text x="48" y="96" font-size="12" fill="#c5c8d9">The brief is ready to review.</text>
+   <circle cx="25" cy="139" r="14" fill="#b2a4ee"/><text x="25" y="143" font-size="13" fill="#23203b" text-anchor="middle" font-weight="700">A</text>
+   <text x="48" y="134" font-size="13" font-weight="700" fill="#f5f4fd">Ari</text><text x="48" y="154" font-size="12" fill="#c5c8d9">I added a note to the file.</text>
+   <rect x="10" y="174" width="244" height="38" rx="6" fill="#2d3247" stroke="#494b62"/>
+   <rect x="20" y="182" width="22" height="21" rx="4" fill="#5246b6"/><path d="M26 188h10m-10 4h10m-10 4h6" stroke="#e8e1ff" stroke-width="1.3" stroke-linecap="round"/>
+   <text x="51" y="190" font-size="11" font-weight="700" fill="#eeebf9">Launch brief.md</text><text x="51" y="203" font-size="10" fill="#b9bed3">Shared document</text>
+   <rect x="10" y="237" width="244" height="31" rx="8" fill="#242939" stroke="#54566c"/><text x="19" y="256" font-size="11" fill="#b8bdd1">Write a message…</text><path d="m239 246 6 6-6 6" stroke="#a99aef" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(427 41)">
+   <rect x="0" y="0" width="192" height="296" fill="url(#pane)"/><path d="M0 0V296" stroke="#44485e"/>
+   <text x="13" y="27" font-size="12" font-weight="700" fill="#e9e5fa">Shared workspace</text>
+   <rect x="12" y="40" width="168" height="106" rx="7" fill="#222637" stroke="#555a73"/>
+   <text x="24" y="58" font-size="11" font-weight="700" fill="#ded8ff">Launch brief.md</text><path d="M23 69h147" stroke="#534d71"/>
+   <text x="23" y="84" font-size="10" fill="#e4e1fa">01  Project goals</text><text x="23" y="99" font-size="10" fill="#bbbfd4">02  Review scope</text><text x="23" y="114" font-size="10" fill="#bbbfd4">03  Next steps</text>
+   <path d="M105 105v14" stroke="#c5a7ff" stroke-width="1.7"/><rect x="105" y="96" width="45" height="12" rx="3" fill="#8071cb"/><text x="110" y="105" font-size="8" font-weight="700" fill="#fff">Mira</text>
+   <text x="13" y="170" font-size="11" font-weight="700" fill="#dcd8ef">Idea board</text>
+   <g transform="translate(12 180)"><rect width="168" height="80" rx="7" fill="#1d2332" stroke="#545772"/><rect x="11" y="13" width="42" height="39" rx="3" fill="#8e7ad1"/><rect x="62" y="29" width="48" height="36" rx="3" fill="#6e91b9"/><rect x="117" y="10" width="39" height="39" rx="3" fill="#b2a2dc"/><path d="M20 26h24m-24 7h16m51 10h26m-26 7h17m24-27h19m-19 7h12" stroke="#212937" stroke-width="1.5" opacity=".75"/></g>
+  </g>
+ </g>
+</g>
+<rect x="1" y="1" width="1198" height="428" rx="22" fill="none" stroke="#6e6795" stroke-width="2"/>
+</svg>

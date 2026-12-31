@@ -1,7 +1,8 @@
 # Deploying Nodarc
 
-> For a private local install, use the [first-run instructions](README.md#configure)
-> and build from this checkout. This guide covers HTTPS and existing data volumes.
+> For a fresh private local install, follow the [quick start](README.md#quick-start)
+> and pull the verified image from the [public GHCR package](https://github.com/AnshRoshan/Nodarc/pkgs/container/nodarc),
+> or [build from source](README.md#run-it-self-hosted). This guide covers HTTPS and existing data volumes.
 >
 > For the documented plain-HTTP installations and restore rehearsals that
 > publish a loopback host port, use Docker Engine server **28 or newer** with
@@ -28,6 +29,24 @@ on one host, follow the [private local quickstart](README.md#run-it-self-hosted)
 with an unused loopback host port such as 3031 and a distinct Nodarc data
 volume. Do not reuse the original Cortex volume or start another public
 HTTPS stack using the same host ports.
+
+## Choose a deployment path
+
+| Deployment | Start here |
+| --- | --- |
+| First local installation | [Quick start](README.md#quick-start) · [Published GHCR image](https://github.com/AnshRoshan/Nodarc/pkgs/container/nodarc) |
+| Public HTTPS on an x86_64 server | [Prepare the host](#1-prepare-your-docker-host-ec2-or-your-own-server) or [single-container HTTPS](#fresh-box-from-zero) |
+| Small host; no build or registry access there | [Offline image handoff](#install-a-reviewed-image-on-a-small-host-without-a-registry) |
+| Upgrade an existing Nodarc installation | [Updating](#updating) |
+| Back up or rehearse data recovery | [Backups and maintenance](#5-backups-and-in-app-maintenance) · [Whole-volume restore](#backup--restore-wal-safe) |
+| Maintainer: publish a reviewed image | [Validate or publish a container image](#validate-or-publish-a-container-image) |
+
+The GHCR package contains a smoke-tested Linux/amd64 release. Use its immutable
+digest from the approved workflow summary, rather than treating a moving `latest`
+tag as a deployment record. Do not use generic examples to replace the actual
+configuration of an existing instance. For Docker hosts exposed to other
+machines, configure HTTPS; do not publish the backend's plain HTTP port.
+
 
 ## 1. Prepare your Docker host (EC2 or your own server)
 
