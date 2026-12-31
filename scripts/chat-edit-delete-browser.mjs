@@ -111,7 +111,23 @@ try {
       await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1");
       await more.press("ArrowDown");await menu.waitFor();
+      // Visible isn't necessarily keyboard-focused: Chakra enters its menu
+      // after opening. Test Tab from a genuinely focused menu first.
+      await page.waitForFunction(()=>!!document.activeElement?.closest('[role="menu"]'));
       await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});
+      await page.waitForFunction(()=>!document.activeElement?.closest('[role="menu"]'));
+      // Tab can also reach the still-focused trigger during that handoff.
+      // Deliberately focus it while expanded and verify native traversal.
+      await more.press("ArrowDown");await menu.waitFor();
+      await page.waitForFunction(()=>{
+        const el=document.activeElement?.closest('[role="menu"]');
+        return !!el&&Math.abs(el.getBoundingClientRect().width-el.offsetWidth)<0.5;
+      });
+      await more.focus();
+      assert.equal(await more.evaluate(el=>document.activeElement===el),true);
+      await more.press("Tab");await menu.waitFor({state:"hidden"});
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
+        !document.activeElement?.closest('[role="menu"]'));
       await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});
       assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
       await composer.fill("Ordinary separate draft");await more.click();await edit.click();await save.waitFor();

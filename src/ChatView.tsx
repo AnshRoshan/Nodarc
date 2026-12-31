@@ -2093,10 +2093,13 @@ function ChatSession({
                 const actions = (
                   <Box flexShrink={0} alignSelf="center">
                     <Menu isLazy lazyBehavior="keepMounted" placement={mine ? "bottom-end" : "bottom-start"}>
-                      {({ onClose }) => <>
+                      {({ isOpen, onClose }) => <>
                       <MenuButton
                         as={IconButton}
                         type="button"
+                        // Keyboard focus enters Chakra's popup asynchronously.
+                        // Tab at the still-focused trigger must close it too.
+                        onKeyDown={(event) => { if (isOpen && event.key === "Tab") onClose(); }}
                         aria-label={`Message actions for message ${m.id}`}
                         title="Message actions"
                         icon={<Icon as={VscEllipsis} boxSize="18px" />}
