@@ -2,15 +2,19 @@ import { isChatAttachmentLocator } from "./chatAttachmentMarkdown.ts";
 
 export type LoadedChatFile = { message: number; locator: string; name: string; kind: "image" | "voice" | "file" };
 export type LoadedChatFileFilter = "all" | "images" | "files";
+export const MAX_LOADED_CHAT_NAME_FILTER = 256;
 
-/** Count loaded attachment occurrences, not unique stored objects or all
- * files in the conversation. The Files category includes voice notes. */
-export function filterLoadedChatFiles(files: readonly LoadedChatFile[], filter: LoadedChatFileFilter) {
+/** Count all loaded attachment occurrences by kind, not unique objects or
+ * all files in the conversation. The Files category includes voice notes.
+ * Name filtering uses only displayed names, never locators or file content. */
+export function filterLoadedChatFiles(files: readonly LoadedChatFile[], filter: LoadedChatFileFilter, nameQuery = "") {
   const images = files.filter(file => file.kind === "image");
   const other = files.filter(file => file.kind !== "image");
+  const category = filter === "images" ? images : filter === "files" ? other : files;
+  const needle = nameQuery.slice(0, MAX_LOADED_CHAT_NAME_FILTER).trim().normalize("NFC").toLowerCase();
   return {
     counts: { all: files.length, images: images.length, files: other.length },
-    matches: filter === "images" ? images : filter === "files" ? other : files,
+    matches: needle ? category.filter(file => file.name.normalize("NFC").toLowerCase().includes(needle)) : category,
   };
 }
 
