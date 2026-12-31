@@ -27,6 +27,7 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -67,6 +68,9 @@ import type { ClipboardState } from "./FileTree";
 import * as api from "./api";
 import { AdminOrg, AdminUser, AuditEntry, Me, StorageStats } from "./api";
 import { ConfirmModal, PromptModal } from "./Dialogs";
+import { archiveSelectionProblem, canReviewArchiveRestore, OwnerArchiveRestoreVisit } from "./ownerArchiveRestore";
+import { OwnerRestoreSelection, type OwnerRestoreReview, type OwnerRestoreScope } from "./ownerRestoreSelection";
+import OwnerRestoreConfirm from "./OwnerRestoreConfirm";
 import { LiveDot } from "./ui";
 
 type Section = "orgs" | "accounts" | "storage" | "audit";
@@ -184,6 +188,18 @@ function OwnerApp({
 
   const [fileClipboard, setFileClipboard] = useState<ClipboardState>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const [restoreVisit] = useState(() => new OwnerArchiveRestoreVisit());
+  const [restoreState, setRestoreState] = useState(restoreVisit.state);
+  const [restoreSelection] = useState(() => new OwnerRestoreSelection());
+  const [restoreReview, setRestoreReview] = useState<OwnerRestoreReview | null>(null);
+  const restoreChooseButton = useRef<HTMLButtonElement>(null);
+  const restoreStatus = useRef<HTMLParagraphElement>(null);
+  const restoreOwner = useMemo(() => ({email:me.email,role:me.role}), [me.email,me.role]);
+  const currentRestoreOwner = useRef<typeof restoreOwner | null>(null);
+  useLayoutEffect(() => {
+    currentRestoreOwner.current = restoreOwner;
+    return () => { if (currentRestoreOwner.current === restoreOwner) currentRestoreOwner.current = null; };
+  }, [restoreOwner]);
 
   // org form
   const [orgName, setOrgName] = useState("");
@@ -216,6 +232,19 @@ function OwnerApp({
     cta?: string;
     onConfirm: () => void;
   } | null>(null);
+
+  // Only the current committed root Storage surface can claim a local file
+  // selection or confirmation. A->B->A creates a new token, not a resumed
+  // review. The server's existing root admission remains authoritative.
+  const restoreScope = useMemo<OwnerRestoreScope | null>(() =>
+    restoreOwner.role === "root" && section === "storage" && browse == null && !settingsOpen && !prompt && !confirm && !resetTarget && !ownerLinks.intent
+      ? Object.freeze({ownerEmail:restoreOwner.email}) : null,
+    [restoreOwner, section, browse, settingsOpen, prompt, confirm, resetTarget, ownerLinks.intent]);
+  useLayoutEffect(() => {
+    restoreSelection.enter(restoreScope);
+    setRestoreReview(null);
+    return () => { restoreSelection.enter(null); };
+  }, [restoreSelection, restoreScope]);
 
   const fail = (e: unknown) =>
     toast({
@@ -273,28 +302,59 @@ function OwnerApp({
     }
   }
 
-  // Importing replaces every user and clears sessions, so the signed-in owner
-  // is logged out too — route them to the login screen after it lands.
-  async function importAll(file: File) {
-    setConfirm({
-      title: `Replace this instance with "${file.name}"?`,
-      body: "Every org, account, workspace, file and chat message currently here is wiped, and everyone is signed out. This cannot be undone.",
-      cta: "Replace everything",
-      onConfirm: async () => {
-        toast({ title: "Importing — this can take a moment…", duration: 60000 });
-        try {
-          await api.adminImportAll(file);
-          toast({
-            title: "Import complete. Sign in again.",
-            status: "info",
-            duration: 5000,
-          });
-          onLogout();
-        } catch (e) {
-          fail(e);
-        }
-      },
+  // Selection checks metadata only; no ZIP bytes are read and no request is
+  // made until the separate destructive confirmation of this exact File.
+  function openRestorePicker() {
+    if (document.hidden || !canReviewArchiveRestore(restoreVisit.state) || !restoreSelection.beginPicker(restoreScope)) return;
+    importInput.current?.click();
+  }
+
+  function reviewRestore(file: File) {
+    if (!canReviewArchiveRestore(restoreVisit.state)) return;
+    const review = restoreSelection.select(restoreScope,file);
+    if (!review) return;
+    const problem = archiveSelectionProblem(file);
+    if (problem) {
+      restoreSelection.cancel(review);
+      toast({ title: problem, status: "warning", duration: 6000 });
+      focusRestore(review.scope,restoreChooseButton);
+      return;
+    }
+    setRestoreReview(review);
+  }
+
+  function focusRestore(scope: OwnerRestoreScope, target: {readonly current: HTMLElement | null}) {
+    requestAnimationFrame(() => {
+      const node=target.current;
+      if (!node || !restoreSelection.current(scope) || document.hidden) return;
+      node.focus({preventScroll:true});
+      node.scrollIntoView({block:"nearest",inline:"nearest"});
     });
+  }
+  function cancelRestore(review: OwnerRestoreReview) {
+    if (!restoreSelection.cancel(review)) return;
+    setRestoreReview(null);
+    focusRestore(review.scope,restoreChooseButton);
+  }
+
+  async function restoreConfirmed(review: OwnerRestoreReview) {
+    if (document.hidden || !canReviewArchiveRestore(restoreVisit.state) || currentRestoreOwner.current !== restoreOwner) return;
+    const file = restoreSelection.consume(review);
+    if (!file) return;
+    setRestoreReview(null);
+    // submit claims the local slot synchronously, before React flushes another
+    // render or the request starts awaiting a response. Cancellation after
+    // dispatch is not rollback; a missing acknowledgement locks the visit.
+    const task = restoreVisit.submit(file, api.adminImportAll);
+    setRestoreState(restoreVisit.state);
+    focusRestore(review.scope,restoreStatus);
+    const settled = await task;
+    if (!settled || !currentRestoreOwner.current) return;
+    setRestoreState(settled);
+    if (settled.kind === "confirmed" && currentRestoreOwner.current === restoreOwner) {
+      toast({ title: "Import complete. Sign in again.", status: "info", duration: 5000 });
+      onLogout();
+    }
   }
 
   function compactNow() {
@@ -983,10 +1043,10 @@ function OwnerApp({
                     Backup &amp; restore
                   </CardTitle>
                   <Text fontSize="12px" color="ink.muted" lineHeight={1.7} maxW="66ch">
-                    The whole instance is one SQLite file plus its blobs, so a
-                    backup is one archive and a restore is one upload. Both move
-                    everything — organizations, accounts, workspaces, files, chat
-                    and every OT revision.
+                    A portable archive moves organizations, accounts, workspaces,
+                    files, chat and OT revisions. Protect the original data key
+                    separately. For a complete filesystem backup, follow the
+                    stopped whole-volume recovery procedure.
                   </Text>
                 </Box>
                 <Flex gap={1.5} pt={1} flexWrap="wrap">
@@ -994,8 +1054,8 @@ function OwnerApp({
                   <Chip hue="state.warn" label={storage ? humanBytes(storage.blob_bytes) : "—"} title="Uploaded blobs" />
                   <Chip
                     hue="spectral.400"
-                    label={`${storage?.tables.length ?? 0} tables`}
-                    title="Tables in the archive"
+                    label={storage ? `${storage.tables.length} tables` : "— tables"}
+                    title="Tables reported by storage diagnostics"
                   />
                 </Flex>
               </Flex>
@@ -1032,17 +1092,17 @@ function OwnerApp({
                     </Box>
                   </Flex>
                   <Text fontSize="12px" color="ink.muted" lineHeight={1.7}>
-                    Downloads a single archive containing every organization,
-                    account (password hashes included), workspace, file and chat
-                    message. Keep it somewhere safe: that file <b>is</b> the
-                    instance, and anyone holding it can read all of it.
+                    Downloads a sensitive, unencrypted archive of organizations,
+                    accounts (including password hashes), workspaces, files and chat.
+                    Protect the archive and original data key separately. A download
+                    alone does not prove that recovery will succeed.
                   </Text>
                   <Box mt="auto" w="full">
                     <Button
                       size="sm"
                       w="full"
                       leftIcon={<Icon as={VscCloudDownload} />}
-                      onClick={() => run(() => api.adminExportAll(), "Export downloaded")}
+                      onClick={() => run(() => api.adminExportAll(), "Archive download started")}
                     >
                       Download archive
                     </Button>
@@ -1090,10 +1150,10 @@ function OwnerApp({
                     </Box>
                   </Flex>
                   <Text fontSize="12px" color="ink.muted" lineHeight={1.7}>
-                    Meant for a fresh install. Importing wipes the current
-                    organizations, accounts, files and chats first, then writes
-                    what the archive holds. Everyone is signed out afterwards,
-                    including you.
+                    Rehearse on a separate installation first. A restore replaces
+                    all current organizations, accounts, files and chats and signs
+                    everyone out. A single-organization archive cannot be merged
+                    beside another organization.
                   </Text>
                   <Box
                     w="full"
@@ -1106,19 +1166,21 @@ function OwnerApp({
                     py={1.5}
                   >
                     <Text fontSize="10.5px" color="ink.base" lineHeight={1.5}>
-                      Take an export of what is here now before restoring — it is
-                      the only way back.
+                      Keep a protected, verified backup of the current installation
+                      and its original data key before restoring. See the deployment
+                      recovery guide for consistent whole-volume snapshots.
                     </Text>
                   </Box>
                   <input
                     ref={importInput}
                     type="file"
                     accept=".zip"
+                    disabled={!restoreScope || !canReviewArchiveRestore(restoreState)}
                     hidden
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       e.target.value = "";
-                      if (f) void importAll(f);
+                      if (f) reviewRestore(f);
                     }}
                   />
                   <Button
@@ -1128,10 +1190,28 @@ function OwnerApp({
                     borderColor="state.bad"
                     color="state.bad"
                     leftIcon={<Icon as={VscCloudUpload} />}
-                    onClick={() => importInput.current?.click()}
+                    ref={restoreChooseButton}
+                    minH="44px"
+                    aria-label="Choose archive"
+                    aria-busy={restoreState.kind === "pending"}
+                    onClick={openRestorePicker}
+                    isDisabled={!restoreScope || !canReviewArchiveRestore(restoreState)}
+                    isLoading={restoreState.kind === "pending"}
+                    loadingText="Restoring…"
                   >
                     Choose archive…
                   </Button>
+                  <Text fontSize="11px" color="ink.subtle">
+                    ZIP upload limit: 256 MiB. Selection does not validate archive contents.
+                  </Text>
+                  {restoreState.kind !== "idle" && (
+                    <Text ref={restoreStatus} tabIndex={-1} role="status" aria-live="polite" fontSize="12px" color={restoreState.kind === "uncertain" || restoreState.kind === "rejected" ? "state.bad" : "ink.base"} overflowWrap="anywhere">
+                      {restoreState.kind === "pending" ? "Restore request in progress. Keep this page open; do not submit another archive."
+                        : restoreState.kind === "uncertain" ? "Restore outcome not confirmed. Do not retry. Check the instance and sign in again before considering another restore."
+                        : restoreState.kind === "rejected" ? `Restore request refused: ${restoreState.message} Review and select an archive again if needed.`
+                        : "Restore confirmed. Sign in again."}
+                    </Text>
+                  )}
                 </Flex>
               </Grid>
             </Card>
@@ -1600,6 +1680,10 @@ function OwnerApp({
         onConfirm={() => confirm?.onConfirm()}
         onClose={() => setConfirm(null)}
       />
+      {restoreReview && restoreReview.scope === restoreScope && canReviewArchiveRestore(restoreState) && (
+        <OwnerRestoreConfirm file={restoreReview.file} onCancel={() => cancelRestore(restoreReview)}
+          onConfirm={() => { void restoreConfirmed(restoreReview); }} />
+      )}
       {roleReview && section === "accounts" && !settingsOpen && sameRoleActor(roleReview, me) && <AccountRoleDialog key={JSON.stringify(roleReview)} review={roleReview}
         onClose={() => setRoleReview(null)} onRefresh={load}
         onSaved={() => { load(); toast({ title: "Role updated; account signed out", status: "success" }); }} />}

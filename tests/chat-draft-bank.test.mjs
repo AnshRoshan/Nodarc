@@ -86,3 +86,65 @@ test("revoking a current admitted lease notifies the visible composer exactly on
   const later=b.open(scope(dm(2)));earlier.close();
   assert.equal(later.save("new"),"saved");
 });
+
+test("presence publishes only boolean changes for the exact admitted row, never draft text",()=>{
+  const b=fixture(),events=[];
+  const {has,subscribe}=b.presence;
+  const off=subscribe((...args)=>events.push([args,has(context,group(1)),has(context,dm(1))]));
+  assert.equal(has(context,group(1)),false);
+  assert.equal(b.open(scope(group(1))).save("first private text"),"saved");
+  assert.deepEqual(events,[[[],true,false]]);
+  const g=b.open(scope(group(1)));
+  g.save("second private text");
+  assert.equal(events.length,1,"editing an existing retained draft does not publish");
+  const d=b.open(scope(dm(1)));d.save("separate private text");
+  assert.deepEqual(events.at(-1),[[],true,true]);
+  g.clear();g.close();assert.equal(events.length,2,"stale lease cannot clear a current row");
+  d.clear();assert.deepEqual(events.at(-1),[[],true,false]);
+  const again=b.open(scope(group(1)));again.clear();assert.deepEqual(events.at(-1),[[],false,false]);
+  off();again.save("unsubscribe marker");
+  assert.equal(events.length,4);
+  assert.equal(JSON.stringify(events).includes("private text"),false);
+  assert.equal(typeof has(context,group(1)),"boolean");
+});
+
+test("presence cannot cross account, organization, roster exclusion, purge or shell disposal",()=>{
+  const b=fixture(),p=b.presence;
+  const a=b.open(scope(group(1)));a.save("invited draft");
+  const d=b.open(scope(dm(1)));d.save("peer draft");
+  assert.equal(p.has(null,group(1)),false);
+  for(const wrong of [{...context,viewer:"user:9"},{...context,orgId:9},{...context,account:"another account"}])
+    assert.equal(p.has(wrong,group(1)),false);
+  b.reconcile(context,t=>t.kind==="dm");
+  assert.equal(p.has(context,group(1)),false);
+  assert.equal(p.has(context,dm(1)),true);
+  b.reconcile(context,()=>true);
+  assert.equal(p.has(context,group(1)),false,"re-admitted row does not resurrect a revoked draft");
+  b.revoke(dm(1));assert.equal(p.has(context,dm(1)),false);
+  const old=b.open(scope(group(1)));old.save("old context");
+  const next={...context,account:"new account"};
+  b.reconcile(next,()=>true);
+  assert.equal(old.save("stale"),"inactive");
+  b.open(scope(group(1),next)).save("new context");
+  assert.equal(p.has(context,group(1)),false);
+  assert.equal(p.has(next,group(1)),true);
+  b.purge();assert.equal(p.has(next,group(1)),false);
+  b.open(scope(group(1),next)).save("new retained");
+  b.dispose();assert.equal(p.has(next,group(1)),false);
+});
+
+test("presence reflects capacity and byte-limit refusal, empty saves and successful retry",()=>{
+  const b=fixture(),p=b.presence;let updates=0;
+  p.subscribe(()=>updates++);
+  for(let n=1;n<=MAX_CHAT_DRAFTS;n++)b.open(scope(group(n))).save("draft");
+  assert.equal(updates,MAX_CHAT_DRAFTS);
+  const other=group(MAX_CHAT_DRAFTS+1),l=b.open(scope(other));
+  assert.equal(l.save("can't retain"),"capacity");assert.equal(p.has(context,other),false);
+  assert.equal(updates,MAX_CHAT_DRAFTS);
+  const first=b.open(scope(group(1)));assert.equal(first.save("😀".repeat(MAX_CHAT_DRAFT_BYTES/4+1)),"too-large");
+  assert.equal(p.has(context,group(1)),false);
+  const retry=b.open(scope(other));assert.equal(retry.save("now fits"),"saved");
+  assert.equal(p.has(context,other),true);
+  assert.equal(retry.save(""),"empty");assert.equal(p.has(context,other),false);
+  assert.equal(updates,MAX_CHAT_DRAFTS+3);
+});

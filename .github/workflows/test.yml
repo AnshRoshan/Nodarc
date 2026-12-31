@@ -94,6 +94,11 @@ jobs:
         run: |
           npm install --prefix "$NODARC_MOUNTED_UI_DEPS" --no-save --ignore-scripts --no-audit --no-fund playwright@1.62.1 esbuild@0.25.12
           "$NODARC_MOUNTED_UI_DEPS/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Mounted owner archive restore review regression
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/owner-restore-browser.mjs
       - name: Verify mounted chat navigation and unread filters
         env:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
@@ -134,3 +139,8 @@ jobs:
           node scripts/reaction-review-browser.mjs
           node scripts/chat-composer-budget-browser.mjs
           node scripts/chat-composer-emoji-browser.mjs
+      - name: Mounted device installation recovery regression
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/device-install-browser.mjs

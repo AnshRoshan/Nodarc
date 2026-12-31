@@ -1,6 +1,6 @@
 import { Box, Button, Flex, Text } from "@chakra-ui/react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { loadedReplyBranches, type LoadedReplyTarget } from "./chatLoadedReplyIndex";
+import { LOADED_REPLY_LIMIT, loadedReplyBranches, type LoadedReplyTarget } from "./chatLoadedReplyIndex";
 import { searchTimestamp } from "./chatSearchFilters";
 
 export default function LoadedConversationReplies({ messages, jump }: {
@@ -10,26 +10,32 @@ export default function LoadedConversationReplies({ messages, jump }: {
   const id = useId();
   const [open,setOpen] = useState(false);
   const [root,setRoot] = useState<number | null>(null);
+  const [page,setPage] = useState(0);
   const [unavailable,setUnavailable] = useState(false);
   const focusBranch = useRef<number | null>(null);
   const disclosure = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const index = useMemo(() => open ? loadedReplyBranches(messages) : { branches:[], total:0 }, [open,messages]);
+  const index = useMemo(() => open ? loadedReplyBranches(messages,root === null ? undefined : {root,page}) : { branches:[], total:0 }, [open,messages,root,page]);
   const branch = index.branches.find(value => value.root === root);
+  const pages = branch ? Math.ceil(branch.count / LOADED_REPLY_LIMIT) : 0;
+  const currentPage = Math.min(page, Math.max(0,pages - 1));
+  useLayoutEffect(() => {
+    if (page !== currentPage) setPage(currentPage);
+  }, [page,currentPage]);
   useLayoutEffect(() => {
     if (root !== null) heading.current?.focus({ preventScroll:true });
     else if (focusBranch.current !== null) {
       (list.current?.querySelector<HTMLElement>(`[data-reply-branch="${focusBranch.current}"]`) ?? disclosure.current)?.focus({ preventScroll:true });
       focusBranch.current = null;
     }
-  }, [root]);
+  }, [root,currentPage]);
   function back() {
-    focusBranch.current = root; setRoot(null); setUnavailable(false);
+    focusBranch.current = root; setRoot(null); setPage(0); setUnavailable(false);
   }
   return <Box mt={3}>
     <Button ref={disclosure} type="button" size="sm" variant="link" aria-expanded={open} aria-controls={open ? id : undefined}
-      onClick={() => { setOpen(!open); setRoot(null); setUnavailable(false); focusBranch.current = null; }}>
+      onClick={() => { setOpen(!open); setRoot(null); setPage(0); setUnavailable(false); focusBranch.current = null; }}>
       Replies in loaded messages
     </Button>
     {open && <Box id={id} mt={2} onKeyDown={event => {
@@ -50,7 +56,7 @@ export default function LoadedConversationReplies({ messages, jump }: {
                 <Text fontSize="xs" color="ink.muted">{value.count - 1} loaded {value.count === 2 ? "reply" : "replies"} · {value.rows[0].directReplies} direct</Text>
               </Box>
               <Button type="button" size="sm" minH={{base:"44px",md:"32px"}} variant="ghost" data-reply-branch={value.root}
-                aria-label={`Open loaded branch #${value.root}`} onClick={() => { setRoot(value.root); setUnavailable(false); }}>
+                aria-label={`Open loaded branch #${value.root}`} onClick={() => { setRoot(value.root); setPage(0); setUnavailable(false); }}>
                 View branch
               </Button>
             </Flex>
@@ -63,7 +69,16 @@ export default function LoadedConversationReplies({ messages, jump }: {
         </Flex>
         {!branch ? <Text role="status" fontSize="sm">This branch is no longer available in the loaded view.</Text> :
           <>
-            <Text fontSize="xs" color="ink.muted">Showing {branch.rows.length} of {branch.count} loaded messages in this branch. The first loaded message may have an earlier parent.</Text>
+            <Text fontSize="xs" color="ink.muted">Showing {currentPage * LOADED_REPLY_LIMIT + 1}–{currentPage * LOADED_REPLY_LIMIT + branch.rows.length} of {branch.count} loaded messages in this branch. The first loaded message may have an earlier parent.</Text>
+            {pages > 1 && <Flex align="center" justify="space-between" gap={2} wrap="wrap" my={2}>
+              <Button type="button" variant="outline" size="sm" minH={{base:"44px",md:"32px"}}
+                aria-label="Previous loaded reply page" isDisabled={currentPage === 0}
+                onClick={() => { setPage(currentPage - 1); setUnavailable(false); }}>Previous</Button>
+              <Text role="status" fontSize="xs">Page {currentPage + 1} of {pages}</Text>
+              <Button type="button" variant="outline" size="sm" minH={{base:"44px",md:"32px"}}
+                aria-label="Next loaded reply page" isDisabled={currentPage + 1 >= pages}
+                onClick={() => { setPage(currentPage + 1); setUnavailable(false); }}>Next</Button>
+            </Flex>}
             <Box as="ol" aria-label="Loaded branch messages" listStyleType="none" m={0} p={0}>
               {branch.rows.map(row => {
                 const timestamp = searchTimestamp(row.createdAt);
@@ -75,7 +90,7 @@ export default function LoadedConversationReplies({ messages, jump }: {
                     </Box>
                     <Button type="button" size="sm" minH={{base:"44px",md:"32px"}} variant="ghost"
                       aria-label={`Show loaded message #${row.id}`}
-                      onClick={() => { if (!jump({root:branch.root,id:row.id,parent:row.parent})) setUnavailable(true); }}>
+                      onClick={() => { if (!jump({root:branch.root,id:row.id,parent:row.parent,page:currentPage})) setUnavailable(true); }}>
                       #{row.id}
                     </Button>
                   </Flex>
