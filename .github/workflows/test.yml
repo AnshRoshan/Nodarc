@@ -119,6 +119,16 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
         run: node scripts/chat-conversation-search-clear-browser.mjs
+      - name: Verify mounted contextual chat actions
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: |
+          node scripts/chat-edit-delete-browser.mjs
+          node scripts/chat-message-menu-boundary-browser.mjs
+          node scripts/reaction-review-browser.mjs
+          node scripts/chat-composer-budget-browser.mjs
+          node scripts/chat-composer-emoji-browser.mjs
       - name: Mounted notification inbox focus and mention filter regression
         env:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
