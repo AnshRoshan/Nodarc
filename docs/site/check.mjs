@@ -109,7 +109,7 @@ test("demo enforces finite local data and fresh fixtures on reset", () => {
   assert.equal(fresh.notes.length,3);assert.notEqual(fresh.brief,demo.brief);
 });
 
-test("demo has one static exit and exposes reply and pin only in the closed message sheet", async () => {
+test("demo has one static exit, contextual action menu and file Back", async () => {
   const html = await readFile(join(source, "demo.html"), "utf8");
   // Match the known static element without stripping markup or sanitizing HTML.
   // The Chromium check separately verifies the actual accessible link name.
@@ -119,14 +119,21 @@ test("demo has one static exit and exposes reply and pin only in the closed mess
   assert.match(exits[0][1], /\bhref="\.\/index\.html"/);
   assert.match(exits[0][2], /\bExit demo\s*$/);
 
-  const sheet = html.match(/<dialog\b([^>]*\bid="action-sheet"[^>]*)>([\s\S]*?)<\/dialog>/i);
-  assert.ok(sheet, "message actions should live in a native dialog");
-  assert.doesNotMatch(sheet[1], /\sopen\b/i, "no message menu on first paint");
-  assert.match(sheet[2], /<button[^>]*id="action-reply"[^>]*>Reply<\/button>/);
-  assert.match(sheet[2], /<button[^>]*id="action-pin"[^>]*>Pin message<\/button>/);
-  for (const outside of [html.slice(0, sheet.index), html.slice(sheet.index + sheet[0].length)]) {
+  const menu = html.match(/<div\b([^>]*\bid="action-sheet"[^>]*)>([\s\S]*?)<\/div>/i);
+  assert.ok(menu, "context actions should live in a single popover");
+  assert.match(menu[1], /\brole="menu"/);
+  assert.match(menu[1], /\baria-label="Message actions"/);
+  assert.match(menu[1], /\bpopover="manual"/);
+  assert.match(menu[1], /\shidden\b/, "no context menu on first paint");
+  assert.equal([...menu[2].matchAll(/\brole="menuitem"/g)].length, 2);
+  assert.match(menu[2], /<button[^>]*id="action-reply"[^>]*>[\s\S]*?<span>Reply<\/span><\/button>/);
+  assert.match(menu[2], /<button[^>]*id="action-pin"[^>]*>[\s\S]*?<span id="pin-action-label">Pin message<\/span><\/button>/);
+  assert.doesNotMatch(menu[2], /<h[1-6]\b|\bid="action-preview"|\bdata-close\b/);
+  for (const outside of [html.slice(0, menu.index), html.slice(menu.index + menu[0].length)]) {
     assert.doesNotMatch(outside, /<button\b[^>]*>\s*(Reply|(?:Un)?pin(?: message)?)\s*<\/button>/i);
   }
+  assert.equal([...html.matchAll(/\bid="back-conversation"/g)].length, 1);
+  assert.match(html, /<button[^>]*id="back-conversation"[^>]*aria-label="Back to conversation"[^>]*>/);
 
   // Dynamic message rows must use a single action entry point as well.
   const js = await readFile(join(source, "demo.js"), "utf8");

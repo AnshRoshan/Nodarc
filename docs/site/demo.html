@@ -23,6 +23,7 @@
     <symbol id="i-back" viewBox="0 0 24 24"><path d="m13 5-7 7 7 7M6 12h15"/></symbol>
     <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 5H5v14h5m4-12 5 5-5 5M9 12h10"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h11a6 6 0 0 1 6 6v2"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="m14 3 7 7-3 1-3 5-7-7 5-3ZM11.5 12.5 4 20"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="m4 4 17 8-17 8 3-8zM7 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -60,6 +61,7 @@
       <section class="panel" aria-labelledby="panel-title">
         <header class="panel-top">
           <button type="button" id="back-list" class="icon-btn compact-only" aria-label="Back to workspace list" title="Back"><svg class="icon"><use href="#i-back"/></svg></button>
+          <button type="button" id="back-conversation" class="file-back" aria-label="Back to conversation" hidden><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>Back</span></button>
           <div id="panel-symbol" class="room-icon" aria-hidden="true"></div>
           <div class="panel-heading"><h1 id="panel-title" tabindex="-1"></h1><p id="panel-description"></p></div>
           <button type="button" id="toggle-search" class="icon-btn" aria-label="Search this conversation" title="Search messages" aria-controls="search-line" aria-expanded="false"><svg class="icon"><use href="#i-search"/></svg></button>
@@ -95,10 +97,10 @@
       </section>
     </div>
   </main>
-  <dialog id="action-sheet" aria-labelledby="action-title">
-    <div class="dialog-head"><h2 id="action-title">Message actions</h2><button class="icon-btn" type="button" data-close aria-label="Close message actions"><svg class="icon"><use href="#i-x"/></svg></button></div>
-    <p id="action-preview"></p><button type="button" id="action-reply" class="menu-action">Reply</button><button type="button" id="action-pin" class="menu-action">Pin message</button>
-  </dialog>
+  <div id="action-sheet" role="menu" aria-label="Message actions" popover="manual" hidden>
+    <button type="button" id="action-reply" class="menu-action" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-reply"/></svg><span>Reply</span></button>
+    <button type="button" id="action-pin" class="menu-action" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span id="pin-action-label">Pin message</span></button>
+  </div>
   <dialog id="detail-sheet" aria-labelledby="detail-title">
     <div class="dialog-head"><h2 id="detail-title">Workspace details</h2><button class="icon-btn" type="button" data-close aria-label="Close workspace details"><svg class="icon"><use href="#i-x"/></svg></button></div>
     <section id="pins-section"><h3>Pinned messages <span id="pin-count"></span></h3><div id="pins"></div></section>
