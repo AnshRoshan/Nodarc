@@ -95,6 +95,7 @@ import { ConfirmModal } from "./Dialogs";
 import GroupAgentPanel from "./GroupAgentPanel";
 import GroupPinsPanel, { GroupPinMessageButton, GroupPinsToggle } from "./GroupPinsPanel";
 import DirectDmTransferControl from "./DirectDmTransferControl";
+import SelectedDmVoiceCall from "./SelectedDmVoiceCall";
 import { resolveDirectDmPanelScope } from "./directDmPanelState";
 import { useGroupPins } from "./useGroupPins";
 import { CreatePollButton, PollCard } from "./GroupPoll";
@@ -815,6 +816,29 @@ function ChatSession({
     directTransferVisible.current = open;
     setDirectTransferOpen(open);
   }, []);
+  const [callPanelOpen,setCallPanelOpen]=useState(false);
+  const callPanelVisible=useRef(false);
+  const mediaOverlayOpen=directTransferOpen||callPanelOpen;
+  const overlayVisible=()=>directTransferVisible.current||callPanelVisible.current;
+  const onCallPanelOpen=useCallback((open:boolean)=>{
+    callPanelVisible.current=open;
+    setCallPanelOpen(open);
+    if(open) scrollRef.current?.querySelectorAll<HTMLMediaElement>("audio,video").forEach(media=>{
+      try{media.pause();}catch{/* keep other media paused */}
+    });
+  },[]);
+  useLayoutEffect(()=>{
+    if(!callPanelOpen)return;
+    const timeline=scrollRef.current;
+    if(!timeline)return;
+    const pause=(event:Event)=>{
+      if(callPanelVisible.current && event.target instanceof HTMLMediaElement && timeline.contains(event.target)){
+        try{event.target.pause();}catch{/* no automatic replay */}
+      }
+    };
+    timeline.addEventListener("play",pause,true);
+    return()=>timeline.removeEventListener("play",pause,true);
+  },[callPanelOpen]);
   const [messageDelivery] = useState(createMessageDeliveryGuard);
   // Edit-specific 403/404 may mean a missing/refused message, not loss of
   // access to the entire conversation. A scoped read resolves that boundary.
@@ -1136,12 +1160,12 @@ function ChatSession({
   const lastVisibleId = liveMessages[liveMessages.length - 1]?.id;
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!authorized || searchOpen || directTransferOpen || lastVisibleId == null || !scroller) return;
+    if (!authorized || searchOpen || mediaOverlayOpen || lastVisibleId == null || !scroller) return;
     const tail = scroller.querySelector<HTMLElement>(`[data-chat-row="${lastVisibleId}"]`);
     if (!tail) return;
     let marked = false;
     const seen = () => {
-      if (marked || !active.current || directTransferVisible.current || document.hidden || !document.hasFocus()) return;
+      if (marked || !active.current || overlayVisible() || document.hidden || !document.hasFocus()) return;
       // A rendered but off-screen row (e.g. while reading history) is unread.
       const row = tail.getBoundingClientRect(), pane = scroller.getBoundingClientRect();
       if (row.height <= 0 || row.width <= 0 || row.bottom <= Math.max(pane.top, 0) ||
@@ -1163,7 +1187,7 @@ function ChatSession({
       document.removeEventListener("visibilitychange", seen);
       window.removeEventListener("focus", seen);
     };
-  }, [authorized, lastVisibleId, searchOpen, directTransferOpen, onSeen]);
+  }, [authorized, lastVisibleId, searchOpen, mediaOverlayOpen, onSeen]);
 
   // Prepending old rows must not scroll to the bottom or mark them as read.
   useEffect(() => {
@@ -1246,7 +1270,7 @@ function ChatSession({
     if (budget.status !== "ready" ||
         (replyId != null && !replyBodyFitsWire(target.kind, orgId, replyId, budget.text))) return;
     const text = budget.text;
-    if (attachmentBatch.busy || uploadStep || !active.current || directTransferVisible.current ||
+    if (attachmentBatch.busy || uploadStep || !active.current || overlayVisible() ||
         messageDelivery.phase !== "ready" || editDelivery.phase !== "ready" || sendingRef.current || refreshingReplyRef.current || !canSend || replyUncertain) return;
     sendingRef.current = true;
     // The dispatch is deliberate. Do this before awaiting I/O so a pane
@@ -1367,7 +1391,7 @@ function ChatSession({
   }
 
   async function doDelete(id: number) {
-    if (!active.current || document.hidden || directTransferVisible.current || !canSend ||
+    if (!active.current || document.hidden || overlayVisible() || !canSend ||
         sendingRef.current || editing != null || messageDelivery.phase !== "ready" ||
         deleteDelivery.phase !== "ready" || clearDelivery.phase !== "ready" || !timelineIds.has(id)) return;
     const origin = tools.current;
@@ -1416,7 +1440,7 @@ function ChatSession({
 
   async function reviewDeletion() {
     const origin = tools.current;
-    if (!origin || !active.current || document.hidden || directTransferVisible.current ||
+    if (!origin || !active.current || document.hidden || overlayVisible() ||
         deleteDelivery.phase !== "unconfirmed") return;
     setDeleteNotice("checking");
     const fresh = await deleteDelivery.refresh(() => {
@@ -1430,7 +1454,7 @@ function ChatSession({
   }
 
   async function react(msgId: number, emoji: string) {
-    if (!active.current || directTransferVisible.current || !canSend || document.hidden) return;
+    if (!active.current || overlayVisible() || !canSend || document.hidden) return;
     const origin = tools.current;
     if (!origin) return;
     const attempt = reactionWrites.begin(msgId);
@@ -1470,7 +1494,7 @@ function ChatSession({
   }
 
   async function reviewReactions() {
-    if (!active.current || directTransferVisible.current || !canSend || document.hidden) return;
+    if (!active.current || overlayVisible() || !canSend || document.hidden) return;
     const origin = tools.current;
     if (!origin) return;
     const attempts = reactionWrites.review();
@@ -1489,7 +1513,7 @@ function ChatSession({
   }
 
   async function clearThread() {
-    if (!active.current || document.hidden || directTransferVisible.current ||
+    if (!active.current || document.hidden || overlayVisible() ||
         !canSend || clearDelivery.phase !== "ready" || sendingRef.current ||
         editing != null || messageDelivery.phase !== "ready" || deleteDelivery.phase !== "ready" ||
         (target.kind === "group" && (!canClearGroup || groupId == null))) return;
@@ -1561,7 +1585,7 @@ function ChatSession({
   }
 
   function stageFiles(files: File[], pasted = false) {
-    const eligible = () => active.current && !document.hidden && !directTransferVisible.current &&
+    const eligible = () => active.current && !document.hidden && !overlayVisible() &&
       canSend && !voice.current && !sendingRef.current && messageDelivery.phase === "ready" && !replyUncertain && editing == null;
     void attachmentBatch.run(files, {
       eligible,
@@ -1608,9 +1632,9 @@ function ChatSession({
   // The browser may grant permission after the user leaves and returns. The
   // per-gesture object is checked along with the current conversation/visibility.
   function toggleRecording() {
-    if (attachmentBatch.busy || !active.current || document.hidden || !canSend || messageLocked || sendingRef.current || editing != null || pins.state.open || searchOpen || directTransferVisible.current) return;
+    if (attachmentBatch.busy || !active.current || document.hidden || !canSend || messageLocked || sendingRef.current || editing != null || pins.state.open || searchOpen || overlayVisible()) return;
     if (voice.current) { if (voicePhase === "recording") voice.current.finish(); return; }
-    const current = () => active.current && !document.hidden && voice.current === capture;
+    const current = () => active.current && !document.hidden && !callPanelVisible.current && voice.current === capture;
     const capture = createVoiceNoteCapture({
       current,
       acquire: () => navigator.mediaDevices.getUserMedia({ audio: true }),
@@ -1920,11 +1944,27 @@ function ChatSession({
             />
           )}
           <GroupPinsToggle controls={pins} />
+          <SelectedDmVoiceCall
+            scope={directTransferScope}
+            enabled={canSend && reactionVisible && !directTransferOpen && !searchOpen && !pins.state.open}
+            isParentCurrent={()=>active.current&&canSend&&!directTransferVisible.current}
+            beforeOpen={()=>{
+              if(!active.current||document.hidden||overlayVisible()||!canSend)return false;
+              if(voice.current||voiceUpload.current||attachmentBatch.busy||uploadStep){
+                toast({title:"Finish or discard the current attachment or voice note before opening a call.",status:"info",duration:3000});
+                return false;
+              }
+              pins.close();tools.current?.search.clear();setOriginalReply(null);setSearchOpen(false);
+              return true;
+            }}
+            onOpenChange={onCallPanelOpen}
+          />
           <DirectDmTransferControl
             scope={directTransferScope}
-            enabled={canSend && reactionVisible}
+            enabled={canSend && reactionVisible && !callPanelOpen}
             onOpenChange={onDirectTransferOpen}
             beforeOpen={()=>{
+              if(callPanelVisible.current)return false;
               // A modal overlays the conversation. Stop pending microphone
               // capture, close search and prevent background read markers.
               stopAttachments();
@@ -1938,7 +1978,8 @@ function ChatSession({
           />
           <IconButton aria-label="Search this conversation" title="Search this conversation"
             icon={<VscSearch />} size="sm" variant="ghost" color="ink.muted"
-            isDisabled={!canSend} onClick={() => {
+            isDisabled={!canSend || callPanelOpen} onClick={() => {
+              if(callPanelVisible.current)return;
               stopAttachments();
               if (voice.current) abandonRecording();
               pins.close();
@@ -1947,9 +1988,9 @@ function ChatSession({
             }} />
           {alertMode && <ConversationAlertControl
             mode={alertMode.mode}
-            disabled={!canSend}
+            disabled={!canSend || callPanelOpen}
             onChange={(mode) => {
-              if (active.current && canSend) alertMode.setMode(mode);
+              if (active.current && canSend && !callPanelVisible.current) alertMode.setMode(mode);
             }}
           />}
           {/* Always reserve the slot so showing/hiding it never reflows the header. */}
@@ -2010,7 +2051,7 @@ function ChatSession({
               onClick={() => { void reviewDeletion(); }}>Review deletion</Button>}
         </Flex>
       )}
-      {authorized && reactionVisible && !directTransferOpen && (reactionReviewNeeded || reactionNotice === "fresh") && (
+      {authorized && reactionVisible && !mediaOverlayOpen && (reactionReviewNeeded || reactionNotice === "fresh") && (
         <Flex align="center" gap={2} px={4} py={2} flexWrap="wrap">
           <Text role="status" fontSize="sm" flex="1" minW="160px">
             {reactionReviewing ? "Checking current reactions…" :
@@ -2038,24 +2079,24 @@ function ChatSession({
           submit={term => { void tools.current?.search.submit(term); }}
           older={() => { void tools.current?.search.continueOlder(); }}
           close={() => { tools.current?.search.clear(); setSearchOpen(false); }}>
-          {authorized && reactionVisible && !directTransferOpen && <LoadedConversationFiles
+          {authorized && reactionVisible && !mediaOverlayOpen && <LoadedConversationFiles
             timeline={scrollRef} messages={messages} jump={file => {
               const timeline = scrollRef.current;
-              if (!active.current || document.hidden || !timeline || !loadedChatFileRow(timeline, file)) return false;
+              if (!active.current || document.hidden || overlayVisible() || !timeline || !loadedChatFileRow(timeline, file)) return false;
               tools.current?.search.clear();
               setSearchOpen(false);
               requestAnimationFrame(() => {
-                if (!active.current || document.hidden || scrollRef.current !== timeline) return;
+                if (!active.current || document.hidden || overlayVisible() || scrollRef.current !== timeline) return;
                 const row = loadedChatFileRow(timeline, file);
                 row?.focus({ preventScroll: true });
                 row?.scrollIntoView({ block: "center" });
               });
               return true;
             }} />}
-          {authorized && reactionVisible && !directTransferOpen && <LoadedConversationReplies
+          {authorized && reactionVisible && !mediaOverlayOpen && <LoadedConversationReplies
             messages={messages} jump={target => {
               const timeline = scrollRef.current, scope = tools.current?.scope;
-              const current = () => active.current && !document.hidden && !directTransferVisible.current &&
+              const current = () => active.current && !document.hidden && !overlayVisible() &&
                 !!scope && !scope.signal.aborted && scope.isCurrent() && tools.current?.scope === scope &&
                 scrollRef.current === timeline;
               if (!current() || !loadedReplyTargetRow(timeline, currentReplyRows.current, target)) return false;
@@ -2132,7 +2173,7 @@ function ChatSession({
                       aria-label={`Reply to message ${m.id}`} title="Reply"
                       isDisabled={!!uploadStep || sending || messageLocked || editing != null || replyUncertain} onClick={() => chooseReply(m.id)} />
                     <GroupPinMessageButton controls={pins} messageId={m.id} />
-                    <ReactionPicker disabled={!canSend || !reactionVisible || directTransferOpen || reactionMutations[m.id]?.pending || reactionMutations[m.id]?.review} onPick={(e) => react(m.id, e)} />
+                    <ReactionPicker disabled={!canSend || !reactionVisible || mediaOverlayOpen || reactionMutations[m.id]?.pending || reactionMutations[m.id]?.review} onPick={(e) => react(m.id, e)} />
                     <CopyButton text={m.body} />
                     {mine && (
                       <>
@@ -2354,7 +2395,7 @@ function ChatSession({
                         </Box>
                       </Box>
                     )}
-                    {reactionVisible && !directTransferOpen && authorized && reactionLifetime &&
+                    {reactionVisible && !mediaOverlayOpen && authorized && reactionLifetime &&
                       ((m.reactions?.length ?? 0) > 0 || (m.reaction_overflow ?? 0) > 0) && (
                       <ReactionOverflow
                         scope={{
@@ -2418,7 +2459,7 @@ function ChatSession({
                           onClick={() => {
                             const reference = { replyId: m.id, parentId };
                             if (!active.current || !canSend || !reactionLifetime || document.hidden ||
-                                directTransferVisible.current || !originalAdmitted(reference)) return;
+                                overlayVisible() || !originalAdmitted(reference)) return;
                             stopAttachments();
                             if (voice.current) abandonRecording();
                             pins.close();
@@ -2860,7 +2901,7 @@ function ChatSession({
               variant="ghost"
               color="ink.muted"
               _hover={{ color: "ink.base", bg: "surface.hover" }}
-              isDisabled={!!uploadStep || !canSend || sending || messageLocked || editing != null || replyUncertain}
+              isDisabled={!!uploadStep || !canSend || sending || messageLocked || editing != null || replyUncertain || callPanelOpen}
               onClick={() => attachInput.current?.click()}
             />
             <IconButton
@@ -2870,7 +2911,7 @@ function ChatSession({
               variant="ghost"
               color="ink.muted"
               _hover={{ color: "ink.base", bg: "surface.hover" }}
-              isDisabled={!!uploadStep || !canSend || sending || messageLocked || editing != null || replyUncertain}
+              isDisabled={!!uploadStep || !canSend || sending || messageLocked || editing != null || replyUncertain || callPanelOpen}
               onClick={toggleRecording}
             />
             <IconButton

@@ -17,7 +17,7 @@ type Probe = (scope:DirectDmScope, signal:AbortSignal)=>Promise<unknown>;
 type Props = {
   scope: DirectDmPanelScope | null;
   enabled: boolean;
-  beforeOpen: () => void;
+  beforeOpen: () => void | boolean;
   onOpenChange?: (open:boolean)=>void;
   factory?: Factory;
   probe?: Probe;
@@ -34,7 +34,7 @@ export default function DirectDmTransferControl({scope,enabled,beforeOpen,onOpen
   return <ScopedControl key={directDmPanelKey(scope)} scope={scope} beforeOpen={beforeOpen} onOpenChange={onOpenChange} factory={factory} probe={probe} supported={supported}/>;
 }
 
-function ScopedControl({scope,beforeOpen,onOpenChange,factory,probe,supported}:{scope:DirectDmPanelScope;beforeOpen:()=>void;onOpenChange?:(open:boolean)=>void;factory:Factory;probe:Probe;supported:()=>boolean}){
+function ScopedControl({scope,beforeOpen,onOpenChange,factory,probe,supported}:{scope:DirectDmPanelScope;beforeOpen:()=>void|boolean;onOpenChange?:(open:boolean)=>void;factory:Factory;probe:Probe;supported:()=>boolean}){
   const [open,setOpen]=useState(false);
   const [incoming,setIncoming]=useState(false);
   const stopIndicator=useRef<()=>void>(()=>{});
@@ -86,7 +86,7 @@ function ScopedControl({scope,beforeOpen,onOpenChange,factory,probe,supported}:{
       <Tooltip label={label} openDelay={350}>
         <IconButton aria-label={label} title={label} variant="ghost" color="ink.muted" size="sm"
           icon={<VscFileSymlinkFile/>}
-          onClick={()=>{if(!document.hidden){stopIndicator.current();beforeOpen();setOpen(true);}}}/>
+          onClick={()=>{if(!document.hidden&&beforeOpen()!==false){stopIndicator.current();setOpen(true);}}}/>
       </Tooltip>
       {incoming&&!open&&<Box aria-hidden="true" position="absolute" top={1} right={1}
         boxSize={2} borderRadius="full" bg="accent.base" pointerEvents="none"/>}
