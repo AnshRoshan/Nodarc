@@ -6,8 +6,11 @@ const SVG = "http://www.w3.org/2000/svg";
 let state = createDemo();
 let query = "";
 let selection = null;
+let outsideRestore = null;
 let section = "chat";
 let lastRoute = { chat:"launch", files:"brief" };
+let chatViews = new Map();
+let fileReturn = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -62,32 +65,73 @@ function jump(id) {
   row?.focus({ preventScroll:true });
   row?.scrollIntoView({ block:"nearest" });
 }
-function openActions(id, trigger) {
-  const key = state.route, msg = findMessage(state, key, id);
-  if (!msg || $("action-sheet").open) return;
-  selection = { key, id, trigger };
-  // Anchor the desktop menu to the selected message; the compact view uses a native sheet.
-  trigger.classList.add("action-anchor");
-  $("action-preview").textContent = PEOPLE[msg.author].name + ": " + msg.body;
-  $("action-pin").hidden = !Object.hasOwn(state.pins, key);
-  $("action-pin").textContent = state.pins[key]?.includes(id) ? "Unpin message" : "Pin message";
-  $("action-sheet").showModal();
-  $("action-reply").focus();
+function positionActions(trigger) {
+  const menu = $("action-sheet"), anchor = trigger.getBoundingClientRect(), rect = menu.getBoundingClientRect();
+  const gap = 4, edge = 8;
+  const left = Math.max(edge, Math.min(anchor.right - rect.width, window.innerWidth - rect.width - edge));
+  const below = anchor.bottom + gap;
+  const top = Math.max(edge, Math.min(below + rect.height <= innerHeight - edge ? below : anchor.top - rect.height - gap, innerHeight - rect.height - edge));
+  // CSSOM properties, not HTML style strings; compatible with the strict static CSP.
+  menu.style.left = left + "px"; menu.style.top = top + "px";
 }
-function dismissActions() {
-  selection?.trigger.classList.remove("action-anchor");
+function openActions(id, trigger) {
+  if (selection?.trigger === trigger) { dismissActions(); return; }
+  if (selection) dismissActions(false);
+  const key = state.route, msg = findMessage(state, key, id);
+  if (!msg) return;
+  selection = { key, id, trigger };
+  trigger.setAttribute("aria-expanded", "true");
+  $("action-pin").hidden = !Object.hasOwn(state.pins, key);
+  $("pin-action-label").textContent = state.pins[key]?.includes(id) ? "Unpin message" : "Pin message";
+  const menu = $("action-sheet");
+  menu.hidden = false;
+  if (typeof menu.showPopover === "function") menu.showPopover();
+  positionActions(trigger);
+  $("action-reply").focus({ preventScroll:true });
+}
+function dismissActions(restore = true) {
   const previous = selection; selection = null;
-  if ($("action-sheet").open) $("action-sheet").close();
+  if (!previous) return null;
+  const menu = $("action-sheet");
+  if (typeof menu.hidePopover === "function" && menu.matches(":popover-open")) menu.hidePopover();
+  menu.hidden = true;
+  previous.trigger.setAttribute("aria-expanded", "false");
+  if (restore && previous.trigger.isConnected) previous.trigger.focus({ preventScroll:true });
   return previous;
 }
-$("action-sheet").addEventListener("close", () => {
-  if (!$("action-sheet").open) {
-    selection?.trigger.classList.remove("action-anchor");
-    selection = null;
+// The nonmodal menu closes on normal outside interactions without trapping focus.
+document.addEventListener("pointerdown", event => {
+  outsideRestore = null;
+  if (selection && !$("action-sheet").contains(event.target) && !selection.trigger.contains(event.target)) {
+    const previous = dismissActions();
+    // A blank-area press may blur the newly focused opener after pointerdown.
+    // Restore it on click, without stealing focus from the next actual control.
+    if (!event.target.closest("button,a[href],input,textarea,select")) outsideRestore = previous.trigger;
   }
+}, true);
+document.addEventListener("click", event => {
+  const trigger = outsideRestore; outsideRestore = null;
+  if (trigger?.isConnected && !selection && !event.target.closest("button,a[href],input,textarea,select"))
+    trigger.focus({ preventScroll:true });
+}, true);
+document.addEventListener("focusin", event => {
+  if (selection && !$("action-sheet").contains(event.target) && !selection.trigger.contains(event.target)) dismissActions(false);
+});
+$("timeline").addEventListener("scroll", () => { if (selection) dismissActions(); }, { passive:true });
+window.addEventListener("resize", () => { if (selection) dismissActions(); });
+$("action-sheet").addEventListener("keydown", event => {
+  if (!selection || event.isComposing) return;
+  const items = [...$("action-sheet").querySelectorAll("button:not([hidden])")];
+  if (event.key === "Tab") { dismissActions(); return; }
+  if (!["ArrowUp","ArrowDown","Home","End"].includes(event.key)) return;
+  event.preventDefault();
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+    : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+  items[next]?.focus({ preventScroll:true });
 });
 $("action-reply").addEventListener("click", () => {
-  const selected = dismissActions();
+  const selected = dismissActions(false);
   if (!selected || state.route !== selected.key) return;
   state.replies[state.route] = selected.id; renderReply(); $("message").focus();
 });
@@ -100,6 +144,7 @@ $("action-pin").addEventListener("click", () => {
   announce(result === null ? "The demo pin limit is reached." : result ? "Message pinned." : "Message unpinned.");
 });
 function renderMessages() {
+  if (selection) dismissActions(false);
   const list = $("messages"), key = state.route, rows = searchMessages(state, key, query);
   $("search-status").textContent = query ? rows.length + " matching " + (rows.length === 1 ? "message" : "messages") : "";
   $("clear-search").hidden = !query;
@@ -120,7 +165,7 @@ function renderMessages() {
     }
     bubble.append(el("p", "message-body", msg.body));
     if (msg.file === "brief") {
-      const file = action("", "room-file", () => renderRoute("brief"));
+      const file = action("", "room-file", () => openFile("brief", msg.id));
       file.append(icon("doc"), document.createTextNode("Launch brief.md"));
       bubble.append(file);
     }
@@ -128,7 +173,9 @@ function renderMessages() {
     const more = action("", "icon-btn more", () => openActions(msg.id, more));
     more.append(icon("more")); more.title = "Message actions";
     more.setAttribute("aria-label", "More actions for " + person.name + "’s message at " + msg.time);
-    more.setAttribute("aria-haspopup", "dialog");
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-controls", "action-sheet");
     // Native context actions (secondary click/long press when supplied by the browser).
     // Touch also has a visible tap target: neither gestures nor hover are required.
     bubble.addEventListener("contextmenu", event => {
@@ -178,15 +225,53 @@ function updateSidebar(next) {
     else btn.removeAttribute("aria-current");
   });
 }
+function rememberChat() {
+  if (!room(state, state.route)) return;
+  state.drafts[state.route] = $("message").value;
+  if (!compact.matches || $("panes").dataset.mobile === "detail")
+    chatViews.set(state.route, { query, open:!$("search-line").hidden, scroll:$("timeline").scrollTop });
+}
 function showList() {
+  if (selection) dismissActions(false);
+  rememberChat();
   $("panes").dataset.mobile = "list";
   $("side-title").focus();
 }
-function renderRoute(route, focus = true) {
+function openFile(route, messageId = null, fromList = false) {
+  const origin = room(state, state.route) ? state.route : lastRoute.chat;
+  if (messageId !== null) fileReturn = { kind:"chat", route:origin, messageId };
+  else if (compact.matches && fromList) fileReturn = { kind:"files", route:origin };
+  else if (room(state, state.route) || !fileReturn) fileReturn = { kind:"chat", route:origin };
+  renderRoute(route);
+}
+function backFromFile() {
+  const back = fileReturn ?? { kind:"chat", route:lastRoute.chat };
+  if (back.kind === "files" && compact.matches) {
+    updateSidebar("files"); showList();
+    $("files-nav").querySelector('[aria-current="true"]')?.focus();
+    return;
+  }
+  fileReturn = null;
+  renderRoute(back.route);
+  if (back.messageId !== undefined) {
+    const opener = $("messages").querySelector('[data-message-id="' + back.messageId + '"] .room-file');
+    opener?.focus({preventScroll:true}); opener?.scrollIntoView({block:"nearest"});
+  }
+}
+function updateBack(chat) {
+  $("back-list").hidden = !chat;
+  $("back-conversation").hidden = chat;
+  const label = fileReturn?.kind === "files" && compact.matches ? "Back to files" : "Back to conversation";
+  $("back-conversation").setAttribute("aria-label", label);
+  $("back-conversation").title = label;
+}
+function renderRoute(route, focus = true, remember = true) {
   if (!Object.hasOwn(ROUTES, route)) return;
-  if (room(state, state.route)) state.drafts[state.route] = $("message").value;
+  if (selection) dismissActions(false);
+  if (remember) rememberChat();
   state.route = route;
   const view = ROUTES[route], chat = Boolean(room(state, route));
+  if (chat) fileReturn = null;
   updateSidebar(chat ? "chat" : "files");
   lastRoute[section] = route;
   $("panes").dataset.mobile = "detail";
@@ -198,13 +283,16 @@ function renderRoute(route, focus = true) {
   $("panel-description").textContent = view.kind === "group" ? "Group · 3 members" : view.kind === "dm" ? "Direct message" : view.description;
   $("panel-symbol").replaceChildren(view.kind === "dm" ? avatar("mira") : icon(chat ? "hash" : view.kind === "document" ? "doc" : "board"));
   $("chat-view").hidden = !chat; $("brief-view").hidden = view.kind !== "document"; $("board-view").hidden = view.kind !== "board";
+  updateBack(chat);
   $("toggle-search").hidden = !chat; $("toggle-search").setAttribute("aria-expanded", "false"); $("search-line").hidden = true;
   if (chat) {
-    query = ""; $("search").value = ""; $("message").value = state.drafts[route] ?? "";
+    const saved = chatViews.get(route);
+    query = saved?.query ?? ""; $("search").value = query; $("message").value = state.drafts[route] ?? "";
+    $("search-line").hidden = !saved?.open;
+    $("toggle-search").setAttribute("aria-expanded", String(Boolean(saved?.open)));
     $("message").placeholder = view.kind === "group" ? "Message #" + $("panel-title").textContent.toLowerCase() + "…" : "Message Mira…";
     renderMessages(); renderReply(); updateSend();
-    // Open at the most recent messages, as in the installed chat.
-    $("timeline").scrollTop = $("timeline").scrollHeight;
+    $("timeline").scrollTop = saved?.scroll ?? $("timeline").scrollHeight;
   } else if (view.kind === "document") {
     $("document").value = state.briefDraft;
     $("doc-status").textContent = state.briefDraft === state.brief ? "Local sample file" : "Unsaved local changes";
@@ -212,21 +300,29 @@ function renderRoute(route, focus = true) {
   renderPins();
   if (focus) $("panel-title").focus({ preventScroll:true });
 }
-document.querySelectorAll("[data-route]").forEach(node => node.addEventListener("click", () => renderRoute(node.dataset.route)));
+document.querySelectorAll("[data-route]").forEach(node => node.addEventListener("click", () => {
+  const route = node.dataset.route;
+  if (room(state, route)) renderRoute(route);
+  else openFile(route, null, true);
+}));
 document.querySelectorAll("[data-section]").forEach(node => node.addEventListener("click", () => {
   if (compact.matches) { updateSidebar(node.dataset.section); showList(); }
-  else renderRoute(lastRoute[node.dataset.section]);
+  else if (node.dataset.section === "files") openFile(lastRoute.files);
+  else renderRoute(lastRoute.chat);
 }));
 $("back-list").addEventListener("click", showList);
+$("back-conversation").addEventListener("click", backFromFile);
 compact.addEventListener("change", () => {
-  // On phone → desktop, the navigation and the restored open detail must agree.
-  if (!compact.matches && $("panes").dataset.mobile === "list") renderRoute(lastRoute[section], false);
+  if (!compact.matches && $("panes").dataset.mobile === "list") {
+    if (section === "files") openFile(lastRoute.files);
+    else renderRoute(lastRoute.chat, false);
+  } else updateBack(Boolean(room(state, state.route)));
 });
 $("toggle-search").addEventListener("click", () => toggleSearch($("search-line").hidden));
 $("search").addEventListener("input", () => { query = $("search").value.trim(); renderMessages(); });
 $("clear-search").addEventListener("click", () => { clearSearch(); $("search").focus(); });
 $("close-search").addEventListener("click", () => toggleSearch(false));
-function openDetails() { $("detail-sheet").showModal(); }
+function openDetails() { if (selection) dismissActions(false); $("detail-sheet").showModal(); }
 $("details").addEventListener("click", openDetails);
 $("pin-bar").addEventListener("click", () => { openDetails(); $("pins").querySelector("button")?.focus(); });
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => button.closest("dialog").close()));
@@ -237,9 +333,11 @@ document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("c
 }));
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.isComposing || document.querySelector("dialog[open]")) return;
+  if (selection) { event.preventDefault(); dismissActions(); return; }
   // The compact list hides the current room. Do not consume its hidden controls.
   if (compact.matches && $("panes").dataset.mobile === "list") { $("exit-demo").focus(); return; }
-  if (!$("search-line").hidden) { event.preventDefault(); toggleSearch(false); }
+  if (!room(state, state.route)) { event.preventDefault(); backFromFile(); }
+  else if (!$("search-line").hidden) { event.preventDefault(); toggleSearch(false); }
   else if (!$("reply-strip").hidden && !$("chat-view").hidden) { event.preventDefault(); cancelReply(); }
   else if (compact.matches && $("panes").dataset.mobile === "detail") { event.preventDefault(); showList(); }
   else { $("exit-demo").focus(); }
@@ -272,7 +370,8 @@ $("add-note").addEventListener("click", submitNote);
 $("board-note").addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); submitNote(); } });
 $("reset").addEventListener("click", () => {
   $("detail-sheet").close(); state = createDemo(); query = ""; lastRoute = { chat:"launch", files:"brief" };
+  chatViews.clear(); fileReturn = null;
   $("message").value = ""; $("search").value = ""; $("document").value = state.brief; $("board-note").value = "";
-  $("board").replaceChildren(); $("messages").replaceChildren(); renderRoute("launch"); announce("The fictional workspace has been reset.");
+  $("board").replaceChildren(); $("messages").replaceChildren(); renderRoute("launch", true, false); announce("The fictional workspace has been reset.");
 });
-renderRoute("launch", false);
+renderRoute("launch", false, false);
