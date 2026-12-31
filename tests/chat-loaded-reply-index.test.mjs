@@ -42,3 +42,28 @@ test("target validation refuses stale edges, removed roots, ambiguous rows and u
   assert.equal(loadedReplyTargetRow({querySelectorAll:()=>[node,node]},rows,target(1,3,2)),null);
   assert.equal(loadedReplyTargetRow(null,rows,target(1,3,2)),null);
 });
+test("selected loaded branch pages are bounded and retain actual cross-page parent IDs",()=>{
+  const rows=Array.from({length:70},(_,i)=>row(i+1,i===0?null:i));
+  rows.push(row(100,null),row(101,100));
+  const first=loadedReplyBranches(rows).branches.find(b=>b.root===1);
+  const selected=loadedReplyBranches(rows,{root:1,page:1});
+  const later=selected.branches.find(b=>b.root===1);
+  assert.equal(first.rows.length,50);
+  assert.equal(later.count,70);assert.equal(later.rows.length,20);
+  assert.deepEqual(later.rows.map(r=>r.id),Array.from({length:20},(_,i)=>i+51));
+  assert.equal(later.rows[0].parent,50);
+  assert.equal(selected.branches.find(b=>b.root===100).rows.length,2);
+  assert.doesNotMatch(JSON.stringify(selected),/never duplicate body|private@example/);
+  // If the live snapshot shrinks, the selected display clamps to a remaining page.
+  assert.equal(loadedReplyBranches(rows.slice(0,40),{root:1,page:1}).branches[0].rows.length,40);
+});
+test("later-page jumps revalidate the current page and exact immutable edge",()=>{
+  const rows=Array.from({length:70},(_,i)=>row(i+1,i===0?null:i));
+  const node={}, timeline={querySelectorAll:s=>s==='[data-chat-row="65"]'?[node]:[]};
+  const later={root:1,id:65,parent:64,page:1};
+  assert.equal(loadedReplyTargetRow(timeline,rows,later),node);
+  for(const t of [{...later,page:0},{...later,page:2},{...later,page:-1},{...later,page:1.5},{...later,page:null},{...later,parent:63}])
+    assert.equal(loadedReplyTargetRow(timeline,rows,t),null);
+  assert.equal(loadedReplyTargetRow(timeline,rows.slice(0,49),later),null);
+  assert.equal(loadedReplyTargetRow({querySelectorAll:()=>[node,node]},rows,later),null);
+});
