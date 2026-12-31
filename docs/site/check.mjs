@@ -111,17 +111,22 @@ test("demo enforces finite local data and fresh fixtures on reset", () => {
 
 test("demo has one static exit and exposes reply and pin only in the closed message sheet", async () => {
   const html = await readFile(join(source, "demo.html"), "utf8");
-  const exits = [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)]
-    .filter(([, , label]) => label.replace(/<[^>]*>/g, "").trim() === "Exit demo");
+  // Match the known static element without stripping markup or sanitizing HTML.
+  // The Chromium check separately verifies the actual accessible link name.
+  const exits = [...html.matchAll(/<a\b([^>]*\bid="exit-demo"[^>]*)>([\s\S]*?)<\/a>/gi)];
   assert.equal(exits.length, 1);
-  assert.match(exits[0][1], /href="\.\/index\.html"/);
+  assert.equal([...html.matchAll(/\bid="exit-demo"/g)].length, 1);
+  assert.match(exits[0][1], /\bhref="\.\/index\.html"/);
+  assert.match(exits[0][2], /\bExit demo\s*$/);
 
   const sheet = html.match(/<dialog\b([^>]*\bid="action-sheet"[^>]*)>([\s\S]*?)<\/dialog>/i);
   assert.ok(sheet, "message actions should live in a native dialog");
   assert.doesNotMatch(sheet[1], /\sopen\b/i, "no message menu on first paint");
   assert.match(sheet[2], /<button[^>]*id="action-reply"[^>]*>Reply<\/button>/);
   assert.match(sheet[2], /<button[^>]*id="action-pin"[^>]*>Pin message<\/button>/);
-  assert.doesNotMatch(html.replace(sheet[0], ""), /<button\b[^>]*>\s*(Reply|(?:Un)?pin(?: message)?)\s*<\/button>/i);
+  for (const outside of [html.slice(0, sheet.index), html.slice(sheet.index + sheet[0].length)]) {
+    assert.doesNotMatch(outside, /<button\b[^>]*>\s*(Reply|(?:Un)?pin(?: message)?)\s*<\/button>/i);
+  }
 
   // Dynamic message rows must use a single action entry point as well.
   const js = await readFile(join(source, "demo.js"), "utf8");
