@@ -22,7 +22,7 @@ import {
   VisuallyHidden,
   useDisclosure,
 } from "@chakra-ui/react";
-import { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useId, useLayoutEffect, useRef, useState } from "react";
+import { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { FiMoon, FiSun } from "react-icons/fi";
 import {
   VscArrowLeft,
@@ -47,6 +47,7 @@ import {
   WorkspaceDetail,
 } from "./api";
 import { groupChoices, workspaceChoices } from "./contextChoices";
+import { shouldCloseSwitcherOnBlur, shouldRestoreSwitcherFocus } from "./switcherFocusBoundary";
 
 export type ChromeProps = {
   me: Me;
@@ -140,6 +141,81 @@ function navigateChoices(event: ReactKeyboardEvent<HTMLElement>, filter: RefObje
   else choices[next]?.focus();
 }
 
+
+/** One keyboard boundary. Own explicit close restoration synchronously:
+ * Chakra's default deferred focus-on-hide can otherwise refocus an old
+ * trigger after somebody has already opened a different switcher. Native Tab
+ * exits and intentional focus outside this switcher always win. */
+function useSwitcherFocusBoundary(open: boolean, closeDisclosure: () => void) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const backwardsTab = useRef(false);
+  const leaving = useRef(false);
+  function resetExit() {
+    backwardsTab.current = false;
+    leaving.current = false;
+  }
+  useLayoutEffect(() => {
+    if (!open) resetExit();
+  }, [open]);
+
+  const close = useCallback(() => {
+    const button = trigger.current;
+    const doc = button?.ownerDocument;
+    const active = doc?.activeElement;
+    const place = button && active === button ? "trigger"
+      : active && content.current?.contains(active) ? "content"
+      : !active || active === doc?.body || active === doc?.documentElement ? "none" : "outside";
+    const available = !!button?.isConnected && !button.disabled &&
+      button.getClientRects().length > 0 && !!doc?.hasFocus();
+    const outside = leaving.current;
+    resetExit();
+    // Restore before hiding (and before another switcher or detail panel can
+    // claim focus), never schedule a later unconditional focus operation.
+    if (shouldRestoreSwitcherFocus(open, outside, place, available)) {
+      button?.focus({ preventScroll: true });
+    }
+    closeDisclosure();
+  }, [open, closeDisclosure]);
+
+  function blur(from: "trigger" | "content", event: ReactFocusEvent<HTMLElement>) {
+    const destination = event.relatedTarget;
+    const to = trigger.current && destination === trigger.current ? "trigger"
+      : destination instanceof Node && content.current?.contains(destination) ? "content" : "outside";
+    const reverse = backwardsTab.current;
+    backwardsTab.current = false;
+    leaving.current = to === "outside";
+    // Native focus is already changing: do not run explicit restoration on
+    // either of our two Tab exits.
+    if (shouldCloseSwitcherOnBlur(open, from, to, reverse)) closeDisclosure();
+  }
+
+  return {
+    close,
+    trigger: {
+      ref: trigger,
+      onFocus: resetExit,
+      onPointerDown: resetExit,
+      onBlur: (event: ReactFocusEvent<HTMLElement>) => blur("trigger", event),
+    },
+    content: {
+      ref: content,
+      onFocus: resetExit,
+      onPointerDown: resetExit,
+      onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+        leaving.current = false;
+        backwardsTab.current = event.key === "Tab" && event.shiftKey &&
+          !event.defaultPrevented && !event.nativeEvent.isComposing &&
+          !event.altKey && !event.ctrlKey && !event.metaKey;
+      },
+      onBlur: (event: ReactFocusEvent<HTMLElement>) => blur("content", event),
+      // The closed motion child must have no native tab stops.
+      style: open ? undefined : { display: "none" },
+      "aria-hidden": open ? undefined : true,
+    },
+  };
+}
+
 /** An organization is not a room. Only the current authorized spaces appear
  * here; switching one in Chat selects that conversation, never its files. */
 export function SpaceSwitcher({
@@ -147,6 +223,7 @@ export function SpaceSwitcher({
   onSelectGroup, onNewGroup, renderGroupMenu,
 }: ChromeProps) {
   const groupPop = useDisclosure();
+  const focusBoundary = useSwitcherFocusBoundary(groupPop.isOpen, groupPop.onClose);
   const groupFilter = useRef<HTMLInputElement>(null);
   const groupRows = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -161,10 +238,11 @@ export function SpaceSwitcher({
           setQuery("");
           groupPop.onOpen();
         }}
-        onClose={groupPop.onClose}
+        returnFocusOnClose={false}
+        onClose={focusBoundary.close}
       >
         <PopoverTrigger>
-          <Flex as="button" type="button" w="42px" minH="44px"
+          <Flex as="button" type="button" {...focusBoundary.trigger} w="42px" minH="44px"
             flexDirection="column" align="center" justify="center" gap={0.5}
             aria-label="Switch space" aria-description={groupName ? `Current space: ${groupName}` : undefined}
             title={groupName ? `Switch space: ${groupName}` : "Switch space"}
@@ -178,6 +256,7 @@ export function SpaceSwitcher({
           </Flex>
         </PopoverTrigger>
         <PopoverContent
+          {...focusBoundary.content}
           aria-label="Choose a space"
           w="min(292px, calc(100vw - 60px))"
           maxH="min(68vh, 520px)"
@@ -191,7 +270,7 @@ export function SpaceSwitcher({
                 fontWeight={600}
                 color="accent.base"
                 onClick={() => {
-                  groupPop.onClose();
+                  focusBoundary.close();
                   onNewGroup();
                 }}
               >
@@ -204,7 +283,7 @@ export function SpaceSwitcher({
               onUnique={groupPop.isOpen && query.trim() && visibleGroups.length === 1 ? () => {
                 // Only the currently visible match can be selected.
                 onSelectGroup(visibleGroups[0].group.id);
-                groupPop.onClose();
+                focusBoundary.close();
               } : undefined}
               label="Filter spaces"
               query={query}
@@ -223,7 +302,7 @@ export function SpaceSwitcher({
                     menu={renderGroupMenu(g)}
                     onClick={() => {
                       onSelectGroup(g.id);
-                      groupPop.onClose();
+                      focusBoundary.close();
                     }}
                   />
                 );
@@ -250,6 +329,7 @@ export function ProjectSwitcher({
   renderWorkspaceMenu,
 }: ChromeProps) {
   const wsPop = useDisclosure();
+  const focusBoundary = useSwitcherFocusBoundary(wsPop.isOpen, wsPop.onClose);
   const wsFilter = useRef<HTMLInputElement>(null);
   const wsRows = useRef<HTMLDivElement>(null);
   const priorGroup = useRef(activeGroupId);
@@ -260,10 +340,10 @@ export function ProjectSwitcher({
     // open search into a different space when its scope changes.
     if (priorGroup.current !== activeGroupId) {
       priorGroup.current = activeGroupId;
-      wsPop.onClose();
+      focusBoundary.close();
       setQuery("");
     }
-  }, [activeGroupId, wsPop.onClose]);
+  }, [activeGroupId, focusBoundary.close]);
 
   return (
       <Popover
@@ -274,12 +354,14 @@ export function ProjectSwitcher({
           setQuery("");
           wsPop.onOpen();
         }}
-        onClose={wsPop.onClose}
+        returnFocusOnClose={false}
+        onClose={focusBoundary.close}
       >
         <PopoverTrigger>
           <Flex
             as="button"
             type="button"
+            {...focusBoundary.trigger}
             align="center"
             gap={1.5}
             flex={1}
@@ -325,6 +407,7 @@ export function ProjectSwitcher({
           </Flex>
         </PopoverTrigger>
         <PopoverContent
+          {...focusBoundary.content}
           aria-label="Choose a project"
           w="min(292px, calc(100vw - 16px))"
           maxH="min(68vh, 520px)"
@@ -340,7 +423,7 @@ export function ProjectSwitcher({
                 fontWeight={600}
                 color="accent.base"
                 onClick={() => {
-                  wsPop.onClose();
+                  focusBoundary.close();
                   if (activeGroupId != null) onNewWorkspace(activeGroupId);
                 }}
               >
@@ -352,7 +435,7 @@ export function ProjectSwitcher({
               choicesRef={wsRows}
               onUnique={wsPop.isOpen && priorGroup.current === activeGroupId && query.trim() && groupWs.visible.length === 1 ? () => {
                 onSelectWorkspace(groupWs.visible[0].id);
-                wsPop.onClose();
+                focusBoundary.close();
               } : undefined}
               label="Filter projects"
               query={query}
@@ -382,7 +465,7 @@ export function ProjectSwitcher({
                     menu={renderWorkspaceMenu(w)}
                     onClick={() => {
                       onSelectWorkspace(w.id);
-                      wsPop.onClose();
+                      focusBoundary.close();
                     }}
                   />
                 );
