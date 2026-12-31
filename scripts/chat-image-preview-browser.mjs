@@ -126,6 +126,11 @@ try{
       const back=await checkPreview();
       await page.evaluate(()=>globalThis.fixture.append());
       await page.locator('[data-chat-row="21"]').waitFor({state:"attached"});
+      // The canvas actually mounts inside Chakra's deferred portal, and a
+      // parent chat rerender must neither replace nor reset the drawn buffer.
+      const still=dialog.getByRole("img",{name:"Still preview of Sample photo",exact:true});
+      await still.waitFor();
+      assert.equal(await still.evaluate(el=>el===globalThis.fixture.canvas&&el.width===1&&el.height===1),true);
       assert.equal(await page.evaluate(()=>globalThis.fixture.seen.includes(21)),false);
       await back.click();await checkClose();
 

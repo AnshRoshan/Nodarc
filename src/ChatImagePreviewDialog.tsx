@@ -3,21 +3,39 @@ import { VscArrowLeft } from "react-icons/vsc";
 import { useLayoutEffect, useRef, useState } from "react";
 import { drawLoadedPreview, type ChatImageReference } from "./chatImagePreview";
 
+// Chakra initially mounts only a portal placeholder, then its actual
+// children. Own the canvas lifecycle here inside that portal, so the
+// layout effect always runs after this canvas's ref has attached.
+function LoadedPreviewCanvas({ reference, source }: {
+  reference: ChatImageReference;
+  source: HTMLImageElement;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node) { setStatus("unavailable"); return; }
+    const clear = drawLoadedPreview(node, source, reference.locator, window.location.origin);
+    setStatus(clear ? "ready" : "unavailable");
+    return clear ?? undefined;
+  }, [source, reference.locator]);
+
+  // The drawing lifecycle alone sets intrinsic width/height and clears
+  // them on disposal. React updates must not reset the bitmap dimensions.
+  return <>
+    <canvas ref={canvas} role="img" aria-label={`Still preview of ${reference.name}`}
+      hidden={status!=="ready"} style={{display:status==="ready"?"block":"none",maxWidth:"100%",maxHeight:"calc(100dvh - 112px)",width:"auto",height:"auto",objectFit:"contain"}} />
+    {status==="loading" && <Text role="status" color="ink.muted">Preparing image preview…</Text>}
+    {status==="unavailable" && <Text role="status" color="ink.muted">Image preview unavailable.</Text>}
+  </>;
+}
+
 export default function ChatImagePreviewDialog({ reference, source, onClose }: {
   reference: ChatImageReference;
   source: HTMLImageElement;
   onClose: () => void;
 }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
   const back = useRef<HTMLButtonElement>(null);
-  const [available, setAvailable] = useState(true);
-  useLayoutEffect(() => {
-    if (!canvas.current) return;
-    const clear = drawLoadedPreview(canvas.current, source, reference.locator, window.location.origin);
-    setAvailable(!!clear);
-    return clear ?? undefined;
-  }, [source, reference.locator]);
-
   return (
     <Modal isOpen onClose={onClose} initialFocusRef={back} returnFocusOnClose={false}
       size={{base:"full", md:"xl"}} isCentered scrollBehavior="inside">
@@ -34,9 +52,7 @@ export default function ChatImagePreviewDialog({ reference, source, onClose }: {
           </Flex>
         </ModalHeader>
         <ModalBody display="flex" alignItems="center" justifyContent="center" overflowY="auto" px={3} pb={4} bg="surface.sunken">
-          <canvas ref={canvas} width={0} height={0} role="img" aria-label={`Still preview of ${reference.name}`}
-            hidden={!available} style={{display:available?"block":"none",maxWidth:"100%",maxHeight:"calc(100dvh - 112px)",width:"auto",height:"auto",objectFit:"contain"}} />
-          {!available && <Text role="status" color="ink.muted">Image preview unavailable.</Text>}
+          <LoadedPreviewCanvas reference={reference} source={source} />
         </ModalBody>
       </ModalContent>
     </Modal>
