@@ -1,6 +1,19 @@
 import { isChatAttachmentLocator } from "./chatAttachmentMarkdown.ts";
 
 export type LoadedChatFile = { message: number; locator: string; name: string; kind: "image" | "voice" | "file" };
+export type LoadedChatFileFilter = "all" | "images" | "files";
+
+/** Count loaded attachment occurrences, not unique stored objects or all
+ * files in the conversation. The Files category includes voice notes. */
+export function filterLoadedChatFiles(files: readonly LoadedChatFile[], filter: LoadedChatFileFilter) {
+  const images = files.filter(file => file.kind === "image");
+  const other = files.filter(file => file.kind !== "image");
+  return {
+    counts: { all: files.length, images: images.length, files: other.length },
+    matches: filter === "images" ? images : filter === "files" ? other : files,
+  };
+}
+
 
 /** Read only markers emitted by the chat renderer. Never visit hrefs, parse
  * arbitrary message text, fetch attachment data, or scan another timeline. */
