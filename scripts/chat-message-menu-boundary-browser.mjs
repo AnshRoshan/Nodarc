@@ -1,4 +1,4 @@
-// Mounted menu geometry at both ends of a real scrollable ChatView; synthetic transport only.
+// Mounted menu geometry at both ends and middle of a real scrollable ChatView; synthetic transport only.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -62,7 +62,7 @@ if(process.argv.includes("--bundle-only")){
         });
         await page.goto(url);await page.addScriptTag({content:bundle.outputFiles[0].text});
         const composer=page.locator("textarea");
-        for(const id of [1,24]){
+        for(const id of [1,12,24]){
           const row=page.locator(`[data-chat-row="${id}"]`),more=row.getByRole("button",{name:`Message actions for message ${id}`,exact:true});
           const menu=page.getByRole("menu");
           await row.waitFor();await more.scrollIntoViewIfNeeded();
@@ -77,17 +77,28 @@ if(process.argv.includes("--bundle-only")){
             return hit===element||element.contains(hit);
           }),true);
           await assertMessageMenuGeometry(page,more);
-          await composer.click();await menu.waitFor({state:"hidden"});
           const menuId=await more.getAttribute("aria-controls");
-          await page.waitForFunction(id=>{
-            const exact=document.getElementById(id);
-            return !!exact&&getComputedStyle(exact).display==="none"&&exact.getClientRects().length===0;
-          },menuId);
+          const closed=async()=>{
+            await menu.waitFor({state:"hidden"});
+            await page.waitForFunction(id=>{
+              const exact=document.getElementById(id);
+              return !!exact&&getComputedStyle(exact).display==="none"&&exact.getClientRects().length===0;
+            },menuId);
+            assert.equal(await more.getAttribute("aria-expanded"),"false");
+          };
+          // The same actual trigger remains reachable after scrolling to the
+          // final action. Touch/click must dismiss without selecting an item.
+          if(width===1280)await more.click();else await more.tap();
+          await closed();
+          // Preserve the distinct real outside-click dismissal path.
+          if(width===1280)await more.click();else await more.tap();
+          await menu.waitFor();await assertMessageMenuGeometry(page,more);
+          await composer.click();await closed();
           assert.equal(await page.evaluate(()=>globalThis.fixture.writes),0);
         }
         assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
       }finally{await context.close();}
     }
-    console.log("PASS: first/last messages at 320/390/1280, menu inside timeline, reachable last action and real composer outside click.");
+    console.log("PASS: first/middle/last messages at 320/390/1280, menu inside timeline and clear of trigger, reachable last action, real same-trigger close and composer outside click.");
   }finally{await browser.close();}
 }
