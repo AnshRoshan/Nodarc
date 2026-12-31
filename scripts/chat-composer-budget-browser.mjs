@@ -121,7 +121,8 @@ try {
       assert.deepEqual(await page.evaluate(()=>globalThis.fixture.writes),[{path:"/api/chat?group_id=7",body:unicode}]);
       await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
       // The smaller reply wire budget also blocks an excessive escaped body.
-      await page.getByRole("button",{name:"Reply to message 1",exact:true}).click();
+      await page.getByRole("button",{name:"Message actions for message 1",exact:true}).click();
+      await page.getByRole("menuitem",{name:"Reply to message 1",exact:true}).click();
       await composer.fill("\u0001".repeat(8000));
       await page.getByText("This reply is too large after JSON escaping.",{exact:false}).waitFor();
       assert.equal(await page.getByRole("button",{name:"Send reply",exact:true}).isDisabled(),true);

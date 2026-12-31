@@ -81,7 +81,10 @@ try {
       const review=page.getByRole("button",{name:"Review reactions",exact:true});
       await review.waitFor();
       assert.equal(await emoji.isDisabled(),true);
-      assert.equal(await row.getByRole("button",{name:"Add reaction",exact:true}).isDisabled(),true);
+      await row.getByRole("button",{name:"Message actions for message 1",exact:true}).click();
+      const menu=page.getByRole("menu");
+      assert.equal(await menu.getByRole("menuitem",{name:"React with 👍",exact:true}).isDisabled(),true);
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
       assert.equal(await page.evaluate(()=>globalThis.fixture.writes),1);
       // Failed refresh never sends a mutation or unlocks the controls.
       await review.click();
@@ -95,8 +98,10 @@ try {
       await page.waitForFunction(()=>!document.querySelector('[aria-label="👍 2 reactions"]').disabled);
       assert.equal(await current.getAttribute("aria-pressed"),"true");
       assert.equal(await page.evaluate(()=>globalThis.fixture.writes),1);
-      // A new deliberate click is allowed, not an automatic retry.
-      await current.click();
+      // A new deliberate quick reaction from the contextual menu is
+      // allowed, not an automatic retry.
+      await row.getByRole("button",{name:"Message actions for message 1",exact:true}).click();
+      await menu.getByRole("menuitem",{name:"React with 👍",exact:true}).click();
       await review.waitFor();
       assert.equal(await page.evaluate(()=>globalThis.fixture.writes),2);
       assert.deepEqual(unexpected,[]); assert.deepEqual(errors,[]);
