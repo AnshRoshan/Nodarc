@@ -12,6 +12,7 @@ import {
   MenuDivider,
   MenuItem,
   MenuList,
+  type MenuListProps,
   Portal,
   Spinner,
   Text,
@@ -71,6 +72,7 @@ import { CHAT_AUDIO_RE as AUDIO_RE, formatChatAttachment, isChatAttachmentLocato
 import { createChatAttachmentBatch } from "./chatAttachmentBatch";
 import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
+import { bindMessageMenuTabDismiss } from "./messageMenuTabDismiss";
 import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
@@ -255,6 +257,21 @@ function ReactionItems({ onPick, disabled }: { onPick: (emoji: string) => void; 
       ))}
     </Box>
   );
+}
+
+// Chakra's own menu keydown handler prevents Tab without closing. Bind
+// the capture handler to the actual portalled MenuList node, not the window
+// or document, so only this open message menu receives the dismissal.
+function MessageMenuList({ open, dismiss, ...props }: MenuListProps & {
+  open: boolean;
+  dismiss: () => void;
+}) {
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open || !menu.current) return;
+    return bindMessageMenuTabDismiss(menu.current, dismiss);
+  }, [open, dismiss]);
+  return <MenuList {...props} ref={menu} />;
 }
 
 // A real menu registers each emoji with Chakra's arrow-key navigation.
@@ -2116,9 +2133,10 @@ function ChatSession({
                         sx={{ "@media (hover: none), (any-pointer: coarse)": { opacity: 1, width: "44px", height: "44px" } }}
                       />
                       <Portal>
-                        <MenuList
+                        <MessageMenuList
+                          open={isOpen}
+                          dismiss={onClose}
                           aria-label={`Actions for message ${m.id}`}
-                          onKeyDown={(event) => { if (event.key === "Tab") onClose(); }}
                           minW="0"
                           w="min(216px, calc(100vw - 16px))"
                           maxH="min(276px, calc(100dvh - 24px))"
@@ -2173,7 +2191,7 @@ function ChatSession({
                               >Delete message</MenuItem>
                             </>
                           )}
-                        </MenuList>
+                        </MessageMenuList>
                       </Portal>
                       </>}
                     </Menu>
