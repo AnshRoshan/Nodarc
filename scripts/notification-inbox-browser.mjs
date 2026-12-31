@@ -13,7 +13,7 @@ const bundle=await build({
   nodePaths:[dirname(dirname(require.resolve("react/package.json")))],
   define:{"process.env.NODE_ENV":'"production"'},
   stdin:{resolveDir:root,loader:"jsx",contents:`
-    import React,{useState} from "react";
+    import React,{useLayoutEffect,useRef,useState} from "react";
     import {createRoot} from "react-dom/client";
     import {ChakraProvider} from "@chakra-ui/react";
     import NotificationCenter from "./src/NotificationCenter";
@@ -24,18 +24,40 @@ const bundle=await build({
       gs:null,dms:[],gss:[{group_id:group,last_id:id,unread:n,body,last_sender:2,at:1700000000}]
     });
     window.navigations=[];window.requests=[];
+    window.transitions={started:0,committed:0,pending:0};
     window.fetch=async(url,init)=>{window.requests.push([String(url),init?.method]);throw Error("Unexpected request")};
     function App(){
       const [data,setData]=useState(snapshot(10,101,12,"First fixture"));
       const [viewing,setViewing]=useState(null);
       const [scope,setScope]=useState(1);
-      window.setOverview=value=>setData(value);
-      window.switchScope=()=>{setScope(s=>s+1);setData({gs:null,gss:[],dms:[]});setViewing(null)};
-      window.revoke=()=>setData({gs:null,dms:[],gss:[]});
-      window.unavailable=()=>setData(null);
-      window.refresh=()=>setData(old=>old?{...old}:old);
-      window.next=(group,id,n,body)=>setData(snapshot(group,id,n,body));
-      window.view=key=>setViewing(key);
+      const [transition,setTransition]=useState(0),pending=useRef(new Map());
+      // Inject accepted synthetic snapshots using normal React scheduling.
+      // Await the parent layout commit, not setState's immediate return.
+      // The mounted NotificationCenter has received the new props at this
+      // boundary; its immediate post-commit privacy/focus checks follow.
+      function commit(update){
+        const id=++window.transitions.started;
+        return new Promise(resolve=>{
+          pending.current.set(id,resolve);
+          window.transitions.pending=pending.current.size;
+          update();
+          setTransition(id);
+        });
+      }
+      useLayoutEffect(()=>{
+        window.transitions.committed=transition;
+        for(const [id,resolve] of pending.current)if(id<=transition){
+          pending.current.delete(id);resolve(id);
+        }
+        window.transitions.pending=pending.current.size;
+      },[transition]);
+      window.setOverview=value=>commit(()=>setData(value));
+      window.switchScope=()=>commit(()=>{setScope(s=>s+1);setData({gs:null,gss:[],dms:[]});setViewing(null)});
+      window.revoke=()=>commit(()=>setData({gs:null,dms:[],gss:[]}));
+      window.unavailable=()=>commit(()=>setData(null));
+      window.refresh=()=>commit(()=>setData(old=>old?{...old}:old));
+      window.next=(group,id,n,body)=>commit(()=>setData(snapshot(group,id,n,body)));
+      window.view=key=>commit(()=>setViewing(key));
       return <ChakraProvider theme={theme}><div style={location.hash==="#rail"?{position:"absolute",bottom:8,left:8,display:"flex"}:{display:"flex",justifyContent:"flex-end"}}>
         <NotificationCenter key={scope} me={me} members={members} overview={data} viewingKey={viewing}
           onNavigate={target=>window.navigations.push(target)}/>
@@ -158,6 +180,10 @@ try {
   await page.evaluate(()=>window.revoke());await focused(elsewhere);
   assert.deepEqual(await navigations(),[{kind:"group",groupId:30}]);
   assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
+  const committed=await page.evaluate(()=>window.transitions);
+  assert.ok(committed.started>0,"synthetic transitions were exercised");
+  assert.deepEqual(committed,{started:committed.started,committed:committed.started,pending:0},
+    "all injected overview/view state transitions acknowledged a real commit");
   await page.close();
   console.log("Passed: accessible count, keyboard inbox close/clear, focus recovery for pruned/read events, explicit navigation and zero network/implicit actions.");
 
@@ -265,6 +291,10 @@ try {
     assert.equal(await entry("Ordinary DM fixture").count(),0);
     assert.deepEqual(await nav(),[]);
     assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
+    const committed=await page.evaluate(()=>window.transitions);
+    assert.ok(committed.started>0,"synthetic transitions were exercised");
+    assert.deepEqual(committed,{started:committed.started,committed:committed.started,pending:0},
+      "all injected overview/view/scope state transitions acknowledged a real commit");
     await page.close();
     console.log(`Passed: loaded mention-only filter, unchanged unread count/ledger, prune, close/reset, scope and layout at ${width}px; zero network or navigation.`);
   }
