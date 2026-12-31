@@ -109,6 +109,7 @@ try {
       assert.equal(await rows.count(),5,"Known initial launch fixture");
       await hide(ask("#action-sheet"));
       assert.equal(await page.getByRole("button",{name:/^(Reply|Pin message|Unpin message)$/}).count(),0,"No inline Reply or Pin controls");
+      assert.equal(await page.getByRole("menuitem").count(),0,"No persistent action menu items");
       if (mobile) {
         await hide(ask(".sidebar"));
         await firstMore.scrollIntoViewIfNeeded();
@@ -124,22 +125,60 @@ try {
       }
       if (shotDir) await page.screenshot({path:join(resolve(shotDir),"nodarc-"+width+".png"),animations:"disabled"});
       if(mobile) await click(firstMore); else await firstMore.press("Enter");
-      const actions=await show(page.getByRole("dialog",{name:"Message actions",exact:true}));
-      assert.ok(await focused(ask("#action-reply")),"Dialog focuses Reply");
-      const d=await actions.boundingBox();
-      assert.ok(d.x>=-1&&d.y>=-1&&d.x+d.width<=width+1&&d.y+d.height<=height+1,"Context surface in viewport");
-      if(mobile) assert.ok(near(d.y+d.height,height),"Compact action sheet bottom-aligned");
+      const actions=await show(page.getByRole("menu",{name:"Message actions",exact:true}));
+      assert.ok(await focused(ask("#action-reply")),"Menu focuses Reply");
+      assert.equal(await actions.getByRole("menuitem").count(),2,"Group menu exposes two actions");
+      assert.equal(await actions.locator("h1,h2,h3,h4,[data-close],#action-preview").count(),0,
+        "No title, duplicated message preview, or close-button chrome");
+      const d=await actions.boundingBox(), anchor=await firstMore.boundingBox();
+      assert.ok(d.x>=-1&&d.y>=-1&&d.x+d.width<=width+1&&d.y+d.height<=height+1,"Context menu in viewport");
+      assert.ok(d.width<=180&&d.height<=(mobile?112:110),"Two-row context menu stays compact");
+      const dx=Math.max(0,d.x-anchor.x-anchor.width,anchor.x-d.x-d.width);
+      const dy=Math.max(0,d.y-anchor.y-anchor.height,anchor.y-d.y-d.height);
+      assert.ok(dx<=20&&dy<=20,"Context menu stays by its message trigger");
+      if(mobile) {
+        for (const item of await actions.getByRole("menuitem").all()) {
+          const box=await item.boundingBox();
+          assert.ok(box.width>=44&&box.height>=44,"Touch menu rows at least 44px");
+        }
+      }
+      await page.keyboard.press("ArrowDown");
+      assert.ok(await focused(ask("#action-pin")),"Down moves to Pin");
+      await page.keyboard.press("ArrowUp");
+      assert.ok(await focused(ask("#action-reply")),"Up restores Reply");
       await page.keyboard.press("Escape");
       await hide(actions);
       assert.ok(await focused(firstMore),"Escape restores origin focus");
-      if(!mobile){
-        await first.locator(".bubble").click({button:"right"});
-        await show(actions);
-        await page.mouse.click(2,2);
-        await hide(actions);
-      }
+      if(mobile) await click(firstMore);
+      else await first.locator(".bubble").click({button:"right"});
+      await show(actions);
+      // Use the empty viewport edge, never another interactive control.
+      if(mobile) await page.touchscreen.tap(2,2);
+      else await page.mouse.click(2,2);
+      await hide(actions);
+      assert.ok(await focused(firstMore),"Outside dismissal restores origin focus");
+
       const draft="Plain <b>fictional</b> QA reply";
       await composer.fill(draft);
+      await click(ask("#toggle-search"));
+      await ask("#search").fill("launch brief");
+      const inlineFile=rows.locator(".room-file");
+      assert.equal(await inlineFile.count(),1,"Known file link in matching message");
+      await click(inlineFile);
+      await show(ask("#brief-view"));
+      const fileBack=await show(page.getByRole("button",{name:"Back to conversation",exact:true}));
+      const backBox=await fileBack.boundingBox();
+      assert.ok(backBox.x>=0&&backBox.y>=0&&backBox.x+backBox.width<=width&&backBox.y+backBox.height<=height,
+        "File Back is immediately visible on this viewport");
+      await click(fileBack);
+      await show(page.getByRole("heading",{name:"Launch planning",exact:true}));
+      assert.equal(await composer.inputValue(),draft,"Inline file Back preserves chat draft");
+      await show(ask("#search-line"));
+      assert.equal(await ask("#search").inputValue(),"launch brief","Inline Back preserves conversation search");
+      assert.ok(await focused(inlineFile),"File Back restores originating message attachment focus");
+      await page.keyboard.press("Escape");
+      await hide(ask("#search-line"));
+      assert.equal(await rows.count(),5);
       await click(firstMore);
       await click(ask("#action-reply"));
       await show(ask("#reply-strip"));
@@ -156,7 +195,7 @@ try {
       assert.match(await newRow.locator(".quote").textContent(),/The launch brief is ready/);
       await hide(ask("#reply-strip"));
       await click(newRow.locator(".more"));
-      await click(page.getByRole("button",{name:"Pin message",exact:true}));
+      await click(page.getByRole("menuitem",{name:"Pin message",exact:true}));
       assert.equal(await ask("#announcement").textContent(),"Message pinned.");
       await click(ask("#pin-bar"));
       const details=await show(page.getByRole("dialog",{name:"Workspace details",exact:true}));
@@ -165,7 +204,7 @@ try {
       await hide(details);
       assert.ok(await focused(newRow),"Pinned message jumps to correct row");
       await click(newRow.locator(".more"));
-      await click(page.getByRole("button",{name:"Unpin message",exact:true}));
+      await click(page.getByRole("menuitem",{name:"Unpin message",exact:true}));
       assert.equal(await ask("#announcement").textContent(),"Message unpinned.");
       await click(ask("#toggle-search"));
       await ask("#search").fill("handoff");
@@ -187,15 +226,33 @@ try {
       await click(rows.first().locator(".more"));
       await show(actions);
       await hide(ask("#action-pin"));
-      await click(ask("#action-sheet [data-close]"));
+      assert.equal(await actions.getByRole("menuitem").count(),1,"Direct-message menu has Reply only");
+      await page.keyboard.press("Escape");
+      await hide(actions);
+      const dmDraft="DM draft retained through Files navigation";
+      await composer.fill(dmDraft);
       if(mobile) await click(ask("#back-list"));
       await click(ask("[data-section=files]"));
       if(mobile) await click(ask("[data-route=brief]"));
       await show(ask("#brief-view"));
-      await ask("#document").fill("# Fictional browser QA note");
+      const fileDraft="# Fictional browser QA note";
+      await ask("#document").fill(fileDraft);
       await click(ask("#save-document"));
       assert.match(await ask("#doc-status").textContent(),/saved in this tab/);
-      if(mobile) await click(ask("#back-list"));
+      if(mobile) {
+        await click(await show(page.getByRole("button",{name:"Back to files",exact:true})));
+        await show(ask("#files-nav")); await hide(ask(".panel"));
+        assert.ok(await focused(ask("[data-route=brief]")),"File Back restores list selection focus");
+        await click(ask("[data-route=brief]"));
+      } else {
+        await click(await show(page.getByRole("button",{name:"Back to conversation",exact:true})));
+        await show(page.getByRole("heading",{name:"Mira Chen",exact:true}));
+        assert.equal(await composer.inputValue(),dmDraft,"Desktop Files Back restores prior DM draft");
+        await click(ask("[data-section=files]"));
+      }
+      await show(ask("#brief-view"));
+      assert.equal(await ask("#document").inputValue(),fileDraft,"Saved sample file survives Back");
+      if(mobile) await click(await show(page.getByRole("button",{name:"Back to files",exact:true})));
       await click(ask("[data-route=board]"));
       await show(ask("#board-view"));
       await ask("#board-note").fill("Fictional QA board note");
@@ -204,6 +261,16 @@ try {
       await show(note);
       await click(note.getByRole("button",{name:/Remove note:/}));
       await hide(note);
+      if(mobile) {
+        await click(await show(page.getByRole("button",{name:"Back to files",exact:true})));
+        assert.ok(await focused(ask("[data-route=board]")),"Board Back restores file list selection");
+        await click(ask("[data-section=chat]"));
+        await click(ask("[data-route=mira]"));
+      } else {
+        await click(await show(page.getByRole("button",{name:"Back to conversation",exact:true})));
+      }
+      await show(page.getByRole("heading",{name:"Mira Chen",exact:true}));
+      assert.equal(await composer.inputValue(),dmDraft,"Files navigation returns to exact prior conversation and draft");
       await click(ask("#details")); await click(ask("#reset"));
       await hide(details);
       await show(page.getByRole("heading",{name:"Launch planning",exact:true}));
