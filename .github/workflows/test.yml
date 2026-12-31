@@ -94,6 +94,11 @@ jobs:
         run: |
           npm install --prefix "$NODARC_MOUNTED_UI_DEPS" --no-save --ignore-scripts --no-audit --no-fund playwright@1.62.1 esbuild@0.25.12
           "$NODARC_MOUNTED_UI_DEPS/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify mounted space and project switcher keyboard boundaries
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/switcher-keyboard-browser.mjs
       - name: Verify mounted chat navigation and unread filters
         env:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules

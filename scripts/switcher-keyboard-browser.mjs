@@ -47,7 +47,7 @@ const bundle=await build({
         renderWorkspaceMenu:w=><button aria-label={"Project actions "+w.name} onClick={()=>window.actions.push(w.id)}>…</button>
       };
       return <ChakraProvider theme={theme}><div style={{display:"flex",gap:16,padding:8}}>
-        <SpaceSwitcher {...props}/><ProjectSwitcher {...props}/><button>Elsewhere</button>
+        <button>Before switchers</button><SpaceSwitcher {...props}/><ProjectSwitcher {...props}/><button>Elsewhere</button>
       </div></ChakraProvider>;
     }
     createRoot(document.getElementById("root")).render(<App/>);`}
@@ -65,6 +65,8 @@ try {
   await page.routeWebSocket("**/*",ws=>ws.close());
   await page.goto("https://switcher.example.invalid/");
   await page.addScriptTag({content:bundle.outputFiles[0].text});
+  const before=page.getByRole("button",{name:"Before switchers",exact:true});
+  const elsewhere=page.getByRole("button",{name:"Elsewhere",exact:true});
   const spaceTrigger=page.getByRole("button",{name:"Switch space",exact:true});
   const projectTrigger=page.getByRole("button",{name:"Switch project",exact:true});
   const space=page.getByRole("dialog",{name:"Choose a space",exact:true});
@@ -78,7 +80,7 @@ try {
     document.activeElement?.getAttribute("aria-label")===label,label);
   const switches=()=>page.evaluate(()=>window.switches);
   await spaceTrigger.waitFor();
-  await key("Tab");await focus(spaceTrigger);await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");await focus(spaces);
+  await key("Tab");await focus(before);await key("Tab");await focus(spaceTrigger);await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");await focus(spaces);
   assert.match(await spaces.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),/single matching/);
   await spaces.fill("North");await key("Enter");assert.deepEqual(await switches(),[]);
   const alpha=choice(space,"North Alpha"),beta=choice(space,"North Beta");
@@ -88,7 +90,7 @@ try {
   assert.deepEqual(await switches(),[]);
   await spaces.fill("North Beta");await key("Enter");await space.waitFor({state:"hidden"});
   assert.deepEqual(await switches(),[["space",20]]);
-  await focus(spaceTrigger);await key("Enter");await space.waitFor();
+  await waitFilterFocus("Switch space");await focus(spaceTrigger);await key("Enter");await space.waitFor();
   await spaces.fill("absent fixture");await key("ArrowDown");await focus(spaces);
   await key("Enter");assert.deepEqual(await switches(),[["space",20]]);
   await key("Escape");await space.waitFor({state:"hidden"});await waitFilterFocus("Switch space");
@@ -123,7 +125,42 @@ try {
   await page.evaluate(()=>window.revokeGroup(20));assert.equal(await choice(space,"North Beta").count(),0);
   await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202],["project",102],["project",301]]);
   await key("Escape");await space.waitFor({state:"hidden"});
+
+  // Reverse Tab first reaches the previous popup control, then the trigger.
+  // It must close there without cancelling Tab or taking focus from the next
+  // outside control. The closed popup cannot supply invisible tab stops.
+  async function backwardsExit(trigger,popup,filter,label,newLabel,previous){
+    await trigger.focus();await key("Enter");await popup.waitFor();await waitFilterFocus(label);await focus(filter);
+    await key("Shift+Tab");await focus(popup.getByRole("button",{name:newLabel,exact:true}));
+    await key("Shift+Tab");await focus(trigger);await popup.waitFor({state:"hidden"});
+    assert.equal(await trigger.getAttribute("aria-expanded"),"false");
+    await key("Shift+Tab");await focus(previous);await popup.waitFor({state:"hidden"});
+  }
+  for(const width of [390,320,1280]){
+    await page.setViewportSize({width,height:600});
+    await backwardsExit(spaceTrigger,space,spaces,"Filter spaces","+ New group",before);
+    await backwardsExit(projectTrigger,project,projects,"Filter projects","+ New project",spaceTrigger);
+
+    // Focus can also return to a trigger through a non-Tab move (e.g. an
+    // assistive focus command). Leaving the trigger must close the boundary.
+    await spaceTrigger.focus();await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");
+    await spaceTrigger.focus();await focus(spaceTrigger);
+    assert.equal(await spaceTrigger.getAttribute("aria-expanded"),"true");
+    await key("Shift+Tab");await focus(before);await space.waitFor({state:"hidden"});
+    assert.equal(await spaceTrigger.getAttribute("aria-expanded"),"false");
+
+    // Normal pointer-toggle and forward Tab behavior still work.
+    await spaceTrigger.focus();await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");
+    await spaceTrigger.click();await space.waitFor({state:"hidden"});
+    assert.equal(await spaceTrigger.getAttribute("aria-expanded"),"false");
+    await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");
+    await key("ArrowDown");await focus(choice(project,"One Project"));
+    await key("Tab");await focus(project.getByRole("button",{name:"Project actions One Project",exact:true}));
+    await key("Tab");await focus(elsewhere);await project.waitFor({state:"hidden"});
+    assert.equal(await projectTrigger.getAttribute("aria-expanded"),"false");
+  }
+  assert.deepEqual(await switches(),[["space",20],["project",202],["project",102],["project",301]]);
   assert.deepEqual(await page.evaluate(()=>window.actions),[]);
   assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
-  console.log("Passed: actual space/project filters, visible-only Enter, native arrow focus, ancillary Tab, scope change reset and explicit selection.");
+  console.log("Passed: actual space/project filters, visible-only Enter, native arrow focus, ancillary Tab, scope change reset, explicit selection, and reverse/forward focus exit at 320/390/1280px.");
 } finally {await browser.close()}

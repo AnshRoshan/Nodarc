@@ -22,7 +22,7 @@ import {
   VisuallyHidden,
   useDisclosure,
 } from "@chakra-ui/react";
-import { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useId, useLayoutEffect, useRef, useState } from "react";
+import { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject, useId, useLayoutEffect, useRef, useState } from "react";
 import { FiMoon, FiSun } from "react-icons/fi";
 import {
   VscArrowLeft,
@@ -47,6 +47,7 @@ import {
   WorkspaceDetail,
 } from "./api";
 import { groupChoices, workspaceChoices } from "./contextChoices";
+import { shouldCloseSwitcherOnBlur } from "./switcherFocusBoundary";
 
 export type ChromeProps = {
   me: Me;
@@ -140,6 +141,50 @@ function navigateChoices(event: ReactKeyboardEvent<HTMLElement>, filter: RefObje
   else choices[next]?.focus();
 }
 
+
+/** The trigger and popup form one keyboard boundary. Closing them never
+ * cancels Tab or explicitly moves focus; Chakra's ordinary Escape/selection
+ * restoration still applies, as does pointer dismissal. */
+function useSwitcherFocusBoundary(open: boolean, close: () => void) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const backwardsTab = useRef(false);
+  useLayoutEffect(() => {
+    if (!open) backwardsTab.current = false;
+  }, [open]);
+
+  function blur(from: "trigger" | "content", event: ReactFocusEvent<HTMLElement>) {
+    const destination = event.relatedTarget;
+    const to = destination === trigger.current ? "trigger"
+      : destination instanceof Node && content.current?.contains(destination) ? "content" : "outside";
+    const reverse = backwardsTab.current;
+    backwardsTab.current = false;
+    if (shouldCloseSwitcherOnBlur(open, from, to, reverse)) close();
+  }
+
+  return {
+    trigger: {
+      ref: trigger,
+      onPointerDown: () => { backwardsTab.current = false; },
+      onBlur: (event: ReactFocusEvent<HTMLElement>) => blur("trigger", event),
+    },
+    content: {
+      ref: content,
+      onPointerDown: () => { backwardsTab.current = false; },
+      onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+        backwardsTab.current = event.key === "Tab" && event.shiftKey &&
+          !event.defaultPrevented && !event.nativeEvent.isComposing &&
+          !event.altKey && !event.ctrlKey && !event.metaKey;
+      },
+      onBlur: (event: ReactFocusEvent<HTMLElement>) => blur("content", event),
+      // The motion child may otherwise outlive its closed positioner. Explicit
+      // display:none removes the closed popup's native tab stops as well.
+      style: open ? undefined : { display: "none" },
+      "aria-hidden": open ? undefined : true,
+    },
+  };
+}
+
 /** An organization is not a room. Only the current authorized spaces appear
  * here; switching one in Chat selects that conversation, never its files. */
 export function SpaceSwitcher({
@@ -147,6 +192,7 @@ export function SpaceSwitcher({
   onSelectGroup, onNewGroup, renderGroupMenu,
 }: ChromeProps) {
   const groupPop = useDisclosure();
+  const focusBoundary = useSwitcherFocusBoundary(groupPop.isOpen, groupPop.onClose);
   const groupFilter = useRef<HTMLInputElement>(null);
   const groupRows = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -164,7 +210,7 @@ export function SpaceSwitcher({
         onClose={groupPop.onClose}
       >
         <PopoverTrigger>
-          <Flex as="button" type="button" w="42px" minH="44px"
+          <Flex as="button" type="button" {...focusBoundary.trigger} w="42px" minH="44px"
             flexDirection="column" align="center" justify="center" gap={0.5}
             aria-label="Switch space" aria-description={groupName ? `Current space: ${groupName}` : undefined}
             title={groupName ? `Switch space: ${groupName}` : "Switch space"}
@@ -178,6 +224,7 @@ export function SpaceSwitcher({
           </Flex>
         </PopoverTrigger>
         <PopoverContent
+          {...focusBoundary.content}
           aria-label="Choose a space"
           w="min(292px, calc(100vw - 60px))"
           maxH="min(68vh, 520px)"
@@ -250,6 +297,7 @@ export function ProjectSwitcher({
   renderWorkspaceMenu,
 }: ChromeProps) {
   const wsPop = useDisclosure();
+  const focusBoundary = useSwitcherFocusBoundary(wsPop.isOpen, wsPop.onClose);
   const wsFilter = useRef<HTMLInputElement>(null);
   const wsRows = useRef<HTMLDivElement>(null);
   const priorGroup = useRef(activeGroupId);
@@ -280,6 +328,7 @@ export function ProjectSwitcher({
           <Flex
             as="button"
             type="button"
+            {...focusBoundary.trigger}
             align="center"
             gap={1.5}
             flex={1}
@@ -325,6 +374,7 @@ export function ProjectSwitcher({
           </Flex>
         </PopoverTrigger>
         <PopoverContent
+          {...focusBoundary.content}
           aria-label="Choose a project"
           w="min(292px, calc(100vw - 16px))"
           maxH="min(68vh, 520px)"
