@@ -33,7 +33,7 @@ const bundle=await build({
     b.onResolve({filter:/^\.\/crypto$/},()=>({path:"crypto",namespace:"fixture"}));
     b.onLoad({filter:/.*/,namespace:"fixture"},()=>({resolveDir:resolve(root,"src"),contents:`
       export * from "./crypto.ts";
-      const state=globalThis.fixture={unexpected:[],seen:[],removeBranch:false,newTail:false,reads:0};
+      const state=globalThis.fixture={unexpected:[],seen:[],removeBranch:false,newTail:false,longBranch:false,reads:0};
       const row=(id,reply_to=null)=>({id,reply_to,author:"Recipient",email:"recipient@example.invalid",
         body:"Synthetic private message "+id,created_at:1000+id,reactions:[]});
       export async function encFetch(path,opts){
@@ -41,7 +41,7 @@ const bundle=await build({
           state.reads++;
           const branch=state.removeBranch?[row(11),row(12),row(13)]:[row(10),row(11,10),row(12,10),row(13,11)];
           return {messages:[...branch,row(14),row(15,2),row(16,999),row(17,17),row(20),row(21,20),
-            ...(state.newTail?[row(22)]:[])]};
+            ...(state.newTail?[row(22)]:[]),...(state.longBranch?Array.from({length:55},(_,i)=>row(200+i,i===0?null:199+i)):[])]};
         }
         if(path.startsWith("/api/dm?")&&opts.method==="GET")return {messages:[row(100),row(101,100),row(102)]};
         state.unexpected.push([path,opts.method]);throw new Error("Unexpected encrypted request");
@@ -109,6 +109,26 @@ try{
       await dialog.getByRole("button",{name:"Back to branches",exact:true}).click();
       await branches.waitFor();assert.equal(await branch(10).count(),0);
       assert.ok(await focused(disclosure()),"Removed branch restores fallback focus");
+      const beforePage=await page.evaluate(()=>fixture.seen.slice());
+      await page.evaluate(()=>{fixture.longBranch=true});await row(254).waitFor({state:"attached"});
+      await branch(200).click();
+      const previous=dialog.getByRole("button",{name:"Previous loaded reply page",exact:true});
+      const next=dialog.getByRole("button",{name:"Next loaded reply page",exact:true});
+      assert.equal(await details.getByRole("button").count(),50);
+      assert.ok(await previous.isDisabled());await jump(249).waitFor();
+      assert.equal(await jump(254).count(),0);
+      await next.click();
+      await dialog.getByText("Page 2 of 2",{exact:true}).waitFor();
+      assert.equal(await details.getByRole("button").count(),5);
+      assert.ok(await next.isDisabled());assert.match(await details.textContent(),/Reply to #249/);
+      assert.ok(await focused(dialog.getByRole("heading",{name:"Loaded branch #200",exact:true})));
+      await previous.click();await dialog.getByText("Page 1 of 2",{exact:true}).waitFor();
+      assert.equal(await details.getByRole("button").count(),50);
+      await next.click();await jump(254).waitFor();
+      assert.deepEqual(await page.evaluate(()=>fixture.seen.slice()),beforePage,"Paging loaded replies does not mark new live messages seen");
+      await jump(254).click();await dialog.waitFor({state:"hidden"});
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("data-chat-row")==="254");
+      await open();await branch(200).click();await dialog.getByText("Page 1 of 2",{exact:true}).waitFor();
       await page.evaluate(()=>globalThis.switchFixture(false));await dialog.waitFor({state:"hidden"});await row(102).waitFor();
       await open();await branch(100).waitFor();
       assert.equal(await branches.getByRole("button").count(),1);
