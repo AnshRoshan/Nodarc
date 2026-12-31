@@ -370,6 +370,28 @@ fn row_to_json(row: &SqliteRow) -> Result<serde_json::Map<String, serde_json::Va
     Ok(obj)
 }
 
+/// Portable blob rows carry actual inline bytes, not an install-local object
+/// handle. Validate the binary envelope identically for inline and filesystem
+/// destinations before changing any rows or publishing objects. Historical
+/// archives omit storage_key; current exports write null. Empty base64 is a
+/// valid empty file. Stream the validation so it needs no second decoded copy.
+fn validate_portable_content_rows(table: &str, rows: &[serde_json::Value]) -> Result<()> {
+    for row in rows {
+        let obj = row.as_object().ok_or_else(|| anyhow::anyhow!(
+            "malformed export: {table} rows must be objects"
+        ))?;
+        let text = obj.get("data").and_then(serde_json::Value::as_str).ok_or_else(||
+            anyhow::anyhow!("malformed export: {table} data must hold inline base64 bytes"))?;
+        if obj.get("storage_key").is_some_and(|value| !value.is_null()) {
+            bail!("malformed export: portable {table} content cannot name stored objects");
+        }
+        let mut decoder = base64::read::DecoderReader::new(text.as_bytes(), &B64);
+        std::io::copy(&mut decoder, &mut std::io::sink()).map_err(|_|
+            anyhow::anyhow!("malformed export: {table} data must be standard base64"))?;
+    }
+    Ok(())
+}
+
 /// `$1, $2, …, $n` — the placeholder list for a set of values bound one by one.
 fn value_list(n: usize) -> String {
     (1..=n)
@@ -5052,6 +5074,14 @@ impl Database {
         if tables.iter().any(|(name, rows)| name == "group_message_pin" && !valid_pin_rows(rows)) {
             bail!("export has malformed group pins");
         }
+        // A portable archive must have the same binary contract regardless of
+        // destination storage. Preflight all such rows before destructive work
+        // or filesystem publication, including malformed bytes in later rows.
+        for (table, rows) in tables {
+            if matches!(table.as_str(), "file_blob" | "chat_image") {
+                validate_portable_content_rows(table, rows)?;
+            }
+        }
         // Exclude in-flight cache fills and discard old answers before the
         // transaction. Clearing before DELETE is also safe if the transaction
         // rolls back or the import future is interrupted at commit: the next
@@ -5138,15 +5168,14 @@ impl Database {
                     let is_blob_col = name == "data"
                         && (*table == "file_blob" || *table == "chat_image");
                     if is_blob_col {
-                        // NULL stays NULL: a row whose content is an object
-                        // carries no inline bytes, and binding empty bytes here
-                        // would store a zero-length blob that reads as a file.
-                        let bytes = match &v {
-                            serde_json::Value::String(s) => Some(B64.decode(s)?),
-                            serde_json::Value::Null => None,
-                            _ => Some(Vec::new()),
-                        };
-                        q = q.bind(bytes);
+                        // Preflight proved that portable binary rows contain
+                        // valid base64 text, and rehomed rows carry base64 of an
+                        // empty placeholder plus their new local storage key.
+                        // Never turn a malformed JSON value into an empty blob.
+                        let bytes = v.as_str().ok_or_else(|| anyhow::anyhow!(
+                            "malformed export: {table} data must hold inline base64 bytes"
+                        ))?;
+                        q = q.bind(B64.decode(bytes)?);
                     } else {
                         // Non-blob values bind as text (or NULL); SQLite's
                         // column affinity restores the stored type.
@@ -5810,6 +5839,98 @@ mod tests {
         // is no longer the size the content weighs.
         let on_disk = std::fs::read(tmp.path()).unwrap();
         assert!(!on_disk.windows(10).any(|w| w == b"0123456789"));
+    }
+
+    #[test]
+    fn portable_binary_content_shape_accepts_legacy_keys_and_empty_bytes() {
+        use serde_json::json;
+        let valid = vec![
+            json!({"data":""}),
+            json!({"data":B64.encode([0_u8, 128, 255]), "storage_key":null}),
+        ];
+        let invalid = vec![
+            json!({}), json!({"data":null}), json!({"data":42}),
+            json!({"data":false}), json!({"data":[]}), json!({"data":{}}),
+            json!({"data":"not base64"}),
+            json!({"data":"", "storage_key":"local-fixture-object"}),
+        ];
+        for table in ["file_blob", "chat_image"] {
+            super::validate_portable_content_rows(table, &valid).unwrap();
+            for row in &invalid {
+                assert!(super::validate_portable_content_rows(table, std::slice::from_ref(row)).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn portable_binary_preflight_is_identical_for_inline_and_object_restore() {
+        use serde_json::{json, Value};
+        // Entirely invented content in disposable isolated directories. No
+        // external database, actual backup, or package/runtime setting.
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = Database::open_with(
+            &format!("sqlite://{}", source_dir.path().join("source.db").display()),
+            BlobStore::inline(),
+        ).await.unwrap();
+        let (owner, ws) = seed_workspace(&source).await;
+        let (org, group): (i64, i64) = sqlx::query_as(
+            "SELECT g.org_id,g.id FROM workspace w JOIN groups g ON g.id=w.group_id WHERE w.id=?1"
+        ).bind(ws).fetch_one(source.read_only()).await.unwrap();
+        let bytes = [0_u8, 128, 255, 4];
+        let blob = add_binary(&source, ws, "fixture.bin", &bytes).await;
+        let empty = add_binary(&source, ws, "empty.bin", b"").await;
+        let image = source.create_chat_image(org, owner,
+            ChatImageScope { group_id: Some(group), dm_with: None },
+            Some("image/png"), &bytes, 1).await.unwrap();
+        let archive = source.export_snapshot().await.unwrap();
+        let mut tables: Vec<(String,Vec<Value>)> = Database::MIGRATE_TABLES.iter()
+            .map(|name|(name.to_string(), archive[*name].as_array().unwrap().clone())).collect();
+        // An archive predating object storage does not have the storage_key
+        // column. Accept that historical shape alongside current null keys.
+        let content = tables.iter_mut().find(|(name,_)|name=="file_blob").unwrap();
+        for row in &mut content.1 { row.as_object_mut().unwrap().remove("storage_key"); }
+        assert!(archive["chat_image"].as_array().unwrap()[0]["storage_key"].is_null());
+        for fs_mode in [false, true] {
+            let target_dir = tempfile::tempdir().unwrap();
+            let blobs = if fs_mode { BlobStore::fs(target_dir.path().join("objects")).unwrap() }
+                else { BlobStore::inline() };
+            let target = Database::open_with(
+                &format!("sqlite://{}", target_dir.path().join("target.db").display()), blobs,
+            ).await.unwrap();
+            target.import_replace_all(&tables).await.unwrap();
+            assert_eq!(target.load_blob(blob).await.unwrap(),Some(bytes.to_vec()));
+            assert_eq!(target.load_blob(empty).await.unwrap(),Some(Vec::new()));
+            assert_eq!(target.get_chat_image(image).await.unwrap().unwrap().data,bytes.to_vec());
+            let before = target.export_snapshot().await.unwrap();
+            let mut keys_before = target.blobs.object_keys(); keys_before.sort();
+
+            for malformed in [Some(json!(42)),Some(json!(null)),Some(json!(false)),
+                Some(json!([])),Some(json!("not base64")),None] {
+                let mut bad = tables.clone();
+                let rows = &mut bad.iter_mut().find(|(name,_)|name=="file_blob").unwrap().1;
+                assert_eq!(rows.len(),2);
+                // A valid new first row and malformed second row must not
+                // publish even the first object in the filesystem destination.
+                rows[0]["data"] = json!(B64.encode(b"new invented bytes"));
+                match malformed {
+                    Some(value) => { rows[1]["data"] = value; }
+                    None => { rows[1].as_object_mut().unwrap().remove("data"); }
+                }
+                assert!(target.import_replace_all(&bad).await.is_err());
+                assert_eq!(target.export_snapshot().await.unwrap(),before);
+                let mut keys = target.blobs.object_keys(); keys.sort();
+                assert_eq!(keys,keys_before);
+            }
+            // The same contract applies to pasted images on both storage modes.
+            for (field,value) in [("storage_key",json!("local-fixture-object")),("data",json!({}))] {
+                let mut bad = tables.clone();
+                let images = &mut bad.iter_mut().find(|(name,_)|name=="chat_image").unwrap().1;
+                images[0][field] = value;
+                assert!(target.import_replace_all(&bad).await.is_err());
+                assert_eq!(target.export_snapshot().await.unwrap(),before);
+                let mut keys = target.blobs.object_keys(); keys.sort(); assert_eq!(keys,keys_before);
+            }
+        }
     }
 
     #[tokio::test]

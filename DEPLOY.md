@@ -143,6 +143,18 @@ Restore it with a build that supports that format: earlier readers supporting
 only formats 1–4 reject it rather than silently dropping the purpose. Exports
 with no group purposes keep their previous format and compatibility.
 
+All supported portable archive formats carry binary file and pasted-image
+content in `manifest.json` as standard base64 strings in the corresponding
+`file_blob.data` and `chat_image.data` fields. The empty string represents an
+empty byte sequence; a missing field, JSON null, number, object, array or
+invalid base64 is not an empty file. Portable rows contain no install-local
+object references: `storage_key` may be omitted (legacy) or null, but must not
+name an object. Import validates these fields before replacing data or
+publishing stored objects, identically for inline and filesystem destinations.
+The destination's existing content/key placement still applies. This is a
+binary-content contract within the existing versioned archives, not a new
+archive version or PostgreSQL compatibility statement.
+
 ### What deleting an organization destroys
 
 With `BLOB_BACKEND=fs`, new binary file contents and chat attachments are sealed
