@@ -23,10 +23,11 @@ export function receiptCount(value: unknown, expectedId: number): ChatViewedCoun
       !Number.isSafeInteger(value.reported_viewers) || value.reported_viewers < 0) return null;
   return { message_id: expectedId, reported_viewers: value.reported_viewers };
 }
-export function viewedCountLabel(count: ChatViewedCount): string {
+export function viewedCountLabel(count: ChatViewedCount, edited = false): string {
   return count.reported_viewers === 0
     ? "No reported views among people sharing receipts"
-    : "Viewed by " + count.reported_viewers + " (among people who share receipts)";
+    : "Viewed by " + count.reported_viewers + " (among people who share receipts)" +
+      (edited ? " · may include views before edits" : "");
 }
 export function groupViewedScope(kind: string, groupScope: unknown, id: unknown): number | null {
   return kind === "group" && (groupScope === "group" || groupScope === "org") && positiveViewedId(id) ? id : null;

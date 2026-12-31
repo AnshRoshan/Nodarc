@@ -24,6 +24,9 @@ test("preference and counts are verified rather than inferred from delivery or p
   ]) assert.equal(receiptCount(bad,7),null);
   assert.match(viewedCountLabel({message_id:7,reported_viewers:2}),/among people who share receipts/);
   assert.equal(viewedCountLabel({message_id:7,reported_viewers:0}),"No reported views among people sharing receipts");
+  assert.equal(viewedCountLabel({message_id:7,reported_viewers:2}),"Viewed by 2 (among people who share receipts)");
+  assert.equal(viewedCountLabel({message_id:7,reported_viewers:2},true),"Viewed by 2 (among people who share receipts) · may include views before edits");
+  assert.equal(viewedCountLabel({message_id:7,reported_viewers:0},true),"No reported views among people sharing receipts");
 });
 
 test("admitted receipt batches contain only observed incoming IDs, cap 32, and consume attempts before I/O",()=>{

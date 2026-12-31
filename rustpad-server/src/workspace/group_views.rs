@@ -220,6 +220,12 @@ mod tests {
             for _ in 0..2 { assert_eq!(data(request(&f,"POST",view,person,Some(report_body())).await),json!({"ok":true})); }
         }
         assert_eq!(data(request(&f,"GET",&count,"owner",None).await)["reported_viewers"],2);
+        // Receipts describe the message identity, not a particular edited body.
+        assert!(f.db.edit_message(id,f.owner,"Updated fictional message",2).await.unwrap());
+        let edited=f.db.list_messages(f.group,10).await.unwrap().into_iter().find(|m|m.id==id).unwrap();
+        assert_eq!(edited.body,"Updated fictional message");
+        assert_eq!(edited.edited_at,Some(2));
+        assert_eq!(data(request(&f,"GET",&count,"owner",None).await)["reported_viewers"],2);
         // Sending one's own message is not a view by another person.
         data(request(&f,"PUT",preference,"owner",Some(json!({"enabled":true}))).await);
         data(request(&f,"POST",view,"owner",Some(report_body())).await);

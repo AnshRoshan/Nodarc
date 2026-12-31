@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getViewedCount, getViewedPreference, reportViewed } from "./chatViewedClient";
 import { FetchError } from "./crypto";
 import { viewedPreferenceEvents } from "./viewedPreferenceEvents";
-import { createViewedAttemptBudget, incomingViewedIds, ownViewedIds, viewedCountLabel, viewedIntersection, type ViewedRow } from "./chatViewedReceipts";
+import { createViewedAttemptBudget, incomingViewedIds, ownViewedIds, viewedCountLabel, viewedIntersection, type ChatViewedCount, type ViewedRow } from "./chatViewedReceipts";
 
 type Options = {
   scopeKey: string | null;
@@ -16,7 +16,7 @@ type Options = {
   active: { readonly current: boolean };
 };
 type Preference = { key: string; enabled: boolean; available: boolean };
-type CountState = { key: string; messageId: number; label: string; pending: boolean };
+type CountState = { key: string; messageId: number; label: string; pending: boolean; count?: ChatViewedCount };
 const DWELL_MS = 500;
 const COUNT_COOLDOWN_MS = 4000;
 
@@ -189,14 +189,18 @@ export function useViewedReceipts(opts: Options) {
       live.current.own.has(messageId) && countRequest.current === controller;
     setCountState({key:scopeKey,messageId,label:"Checking shared views…",pending:true});
     void getViewedCount(groupId,messageId,controller.signal).then(count => {
-      if (valid()) setCountState({key:scopeKey,messageId,label:viewedCountLabel(count)+" · snapshot",pending:false});
+      if (valid()) setCountState({key:scopeKey,messageId,label:viewedCountLabel(count)+" · snapshot",pending:false,count});
     }).catch(error => {
       if (!valid()) return;
       setCountState({key:scopeKey,messageId,label:"Shared view count unavailable",pending:false});
       if (error instanceof FetchError && [401,403,404].includes(error.status)) block(scopeKey);
     }).finally(() => { if (countRequest.current === controller) countRequest.current = null; });
   }, [canQuery, scopeKey, groupId]);
-  return { canQuery, requestCount, countFor: (id: number) => eligible && own.has(id) &&
-    countState?.key === scopeKey && countState.messageId === id &&
-    (canQuery || countState.label === "Shared view count unavailable") ? countState : null };
+  return { canQuery, requestCount, countFor: (id: number, edited = false) => {
+    if (!eligible || !own.has(id) || !countState || countState.key !== scopeKey || countState.messageId !== id ||
+        (!canQuery && countState.label !== "Shared view count unavailable")) return null;
+    // An edit can arrive after the count snapshot, so use the current row's
+    // edit state rather than the state captured when the count was requested.
+    return countState.count ? {...countState,label:viewedCountLabel(countState.count,edited)+" · snapshot"} : countState;
+  }};
 }
