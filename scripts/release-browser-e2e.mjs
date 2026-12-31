@@ -198,7 +198,8 @@ async function runFixture(browser,origin,secret,stage) {
     const messageId=await m.getAttribute("data-chat-row");
     assert.match(messageId??"",/^\d+$/);
     await m.hover();
-    await m.getByRole("button",{name:/Reply to message \d+/}).click();
+    await m.getByRole("button",{name:`Message actions for message ${messageId}`,exact:true}).click();
+    await member.getByRole("menuitem",{name:`Reply to message ${messageId}`,exact:true}).click();
     await sendChat(member,reply,true);
     await row(manager,reply);
     // The native parent jump is a sibling of the message row.
@@ -217,7 +218,8 @@ async function runFixture(browser,origin,secret,stage) {
     await manager.getByRole("button",{name:"Pinned messages",exact:true}).click();
     await manager.getByText("No pinned messages yet.",{exact:true}).waitFor({state:"visible"});
     const original=await row(manager,message);await original.hover();
-    await original.getByRole("button",{name:/^Pin message \d+$/}).click();
+    await original.getByRole("button",{name:/^Message actions for message \d+$/}).click();
+    await manager.getByRole("menuitem",{name:/^Pin message \d+$/}).click();
     await manager.getByRole("button",{name:"Pin message",exact:true}).click();
     await manager.getByText("Pinned messages · 1/20",{exact:true}).waitFor({state:"visible"});
     await ok(a.context,origin,"DELETE",`${groupPath}/members/${memberId}`);
