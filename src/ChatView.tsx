@@ -61,6 +61,7 @@ import {
   VscComment,
   VscEllipsis,
   VscFile,
+  VscOpenPreview,
   VscSearch,
   VscReply,
 } from "react-icons/vsc";
@@ -72,12 +73,16 @@ import { createChatAttachmentBatch } from "./chatAttachmentBatch";
 import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import { bindMessageMenuTabDismiss } from "./messageMenuTabDismiss";
-import { measureMessageMenuRoom, MESSAGE_MENU_INSET, type MessageMenuRoom } from "./messageMenuBoundary";
+import { measureMessageMenuRoom, measureAnchoredMessageMenuRoom, MESSAGE_MENU_GUTTER, MESSAGE_MENU_INSET,
+  type AnchoredMessageMenuRoom, type MessageMenuRect, type MessageMenuRoom } from "./messageMenuBoundary";
 import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
 import ConversationAlertControl from "./ConversationAlertControl";
 import type { ConversationAlertMode } from "./conversationAlertMutes";
+import ChatImagePreviewDialog from "./ChatImagePreviewDialog";
+import { currentSingleImage, loadedPreviewImage, type ChatImageReference } from "./chatImagePreview";
+import type { ChatHistoryScope } from "./chatHistoryPagination";
 import LoadedConversationFiles from "./LoadedConversationFiles";
 import LoadedConversationReplies from "./LoadedConversationReplies";
 import { loadedReplyTargetRow } from "./chatLoadedReplyIndex";
@@ -263,6 +268,34 @@ function ReactionItems({ onPick, disabled }: { onPick: (emoji: string) => void; 
   );
 }
 
+type ActiveMessageMenuLayout = {
+  messageId: number; trigger: HTMLElement; boundary: HTMLDivElement;
+  anchor: MessageMenuRect; room: AnchoredMessageMenuRoom;
+};
+function messageMenuViewport(): MessageMenuRect {
+  const visual=window.visualViewport;
+  if(visual)return {left:visual.offsetLeft,top:visual.offsetTop,
+    right:visual.offsetLeft+visual.width,bottom:visual.offsetTop+visual.height};
+  return {left:0,top:0,right:window.innerWidth,bottom:window.innerHeight};
+}
+function messageMenuPane(boundary:HTMLDivElement):MessageMenuRect {
+  const rect=boundary.getBoundingClientRect(),left=rect.left+boundary.clientLeft,top=rect.top+boundary.clientTop;
+  return {left,top,right:left+boundary.clientWidth,bottom:top+boundary.clientHeight};
+}
+function measureActiveMessageMenu(messageId:number,trigger:HTMLElement,boundary:HTMLDivElement):ActiveMessageMenuLayout|null {
+  if(!trigger.isConnected||!boundary.contains(trigger))return null;
+  const pane=messageMenuPane(boundary);
+  const {left:anchorLeft,right,top:anchorTop,bottom}=trigger.getBoundingClientRect();
+  const anchor={left:anchorLeft,right,top:anchorTop,bottom};
+  const coarse=window.matchMedia("(hover: none), (any-pointer: coarse)").matches;
+  return {messageId,trigger,boundary,anchor,room:measureAnchoredMessageMenuRoom(pane,anchor,messageMenuViewport(),coarse)};
+}
+function sameMessageMenuLayout(a:ActiveMessageMenuLayout,b:ActiveMessageMenuLayout) {
+  return a.messageId===b.messageId&&a.trigger===b.trigger&&a.boundary===b.boundary&&
+    a.anchor.left===b.anchor.left&&a.anchor.right===b.anchor.right&&a.anchor.top===b.anchor.top&&a.anchor.bottom===b.anchor.bottom&&
+    a.room.width===b.room.width&&a.room.height===b.room.height&&a.room.usable===b.room.usable&&a.room.side===b.room.side;
+}
+
 // Chakra's own menu keydown handler prevents Tab without closing. Bind
 // the capture handler to the actual portalled MenuList node, not the window
 // or document, so only this open message menu receives the dismissal.
@@ -281,7 +314,7 @@ function MessageMenuList({ open, dismiss, reposition, room, ...props }: MenuList
   }, [open, visible, dismiss]);
   useLayoutEffect(() => {
     if (visible) reposition?.();
-  }, [visible, room?.width, room?.height, reposition]);
+  }, [visible, room, reposition]);
   // Motion's child can retain explicit visibility:visible and opacity:0
   // after the positioning wrapper becomes hidden. A closed menu must
   // disappear from layout, hit testing, keyboard and accessibility even
@@ -644,10 +677,14 @@ function MediaImage({
   src,
   name,
   compact,
+  onPreview,
+  previewBlocked,
 }: {
   src: string;
   name: string;
   compact?: boolean;
+  onPreview?: (opener: HTMLButtonElement, image: HTMLImageElement) => void;
+  previewBlocked?: boolean;
 }) {
   const [state, setState] = useState<"loading" | "ok" | "error">("loading");
   const marker = compact && isChatAttachmentLocator(src) ? {
@@ -675,8 +712,7 @@ function MediaImage({
       </Flex>
     );
   }
-  return (
-    <Box position="relative" {...marker}>
+  const frame = <>
       <Box
         as="img"
         src={src}
@@ -702,9 +738,37 @@ function MediaImage({
           <Spinner size="sm" color="ink.muted" />
         </Center>
       )}
-    </Box>
-  );
+    </>;
+  return <Box position="relative" {...marker}>
+    {frame}
+    {/* A sibling hit target keeps the original inline image exposed to
+        accessibility APIs and mounted while the preview is open. */}
+    {onPreview && state === "ok" && (
+      <Box as="button" type="button" position="absolute" inset={0} w="full" h="full"
+        bg="transparent" border={0} p={0} borderRadius="12px" cursor="pointer"
+        _focusVisible={{ outline:"2px solid", outlineColor:"brand.400", outlineOffset:"-2px" }}
+        aria-label={`Preview image ${name}`} title="Open image preview"
+        disabled={previewBlocked}
+        onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
+          const image = event.currentTarget.parentElement?.querySelector("img");
+          if (!previewBlocked && image) onPreview(event.currentTarget, image);
+        }}>
+        <Center aria-hidden="true" position="absolute" bottom="6px" right="6px" boxSize="24px"
+          borderRadius="sm" bg="blackAlpha.700" color="white">
+          <Icon as={VscOpenPreview} boxSize="15px" />
+        </Center>
+      </Box>
+    )}
+  </Box>;
 }
+
+type OpenChatImagePreview = {
+  reference: ChatImageReference;
+  source: HTMLImageElement;
+  opener: HTMLButtonElement;
+  timeline: HTMLDivElement;
+  scope: ChatHistoryScope;
+};
 
 type Props = {
   draftBank?: ChatDraftBank;
@@ -825,6 +889,9 @@ function ChatSession({
   }
   const [searchOpen, setSearchOpen] = useState(false);
   const [originalReply, setOriginalReply] = useState<ReplyOriginalReference | null>(null);
+  const [imagePreview, setImagePreview] = useState<OpenChatImagePreview | null>(null);
+  const imagePreviewRef = useRef<OpenChatImagePreview | null>(null);
+  const imagePreviewOpen = imagePreview != null;
   const [directTransferOpen, setDirectTransferOpen] = useState(false);
   const directTransferVisible = useRef(false);
   const onDirectTransferOpen = useCallback((open: boolean) => {
@@ -905,38 +972,83 @@ function ChatSession({
   const [messageMenuBounds, setMessageMenuBounds] = useState<{
     boundary: HTMLDivElement; room: MessageMenuRoom;
   } | null>(null);
+  const [activeMessageMenu,setActiveMessageMenu]=useState<ActiveMessageMenuLayout|null>(null);
+  const activeMessageMenuRef=useRef<ActiveMessageMenuLayout|null>(null);
+  const clearMessageMenu=useCallback((messageId:number)=>{
+    if(activeMessageMenuRef.current?.messageId!==messageId)return;
+    activeMessageMenuRef.current=null;setActiveMessageMenu(null);
+  },[]);
+  const refreshMessageMenu=useCallback(()=>{
+    const previous=activeMessageMenuRef.current;
+    if(!previous)return;
+    const next=measureActiveMessageMenu(previous.messageId,previous.trigger,previous.boundary);
+    if(!next){clearMessageMenu(previous.messageId);return;}
+    if(sameMessageMenuLayout(previous,next))return;
+    activeMessageMenuRef.current=next;setActiveMessageMenu(next);
+  },[clearMessageMenu]);
+  function prepareMessageMenu(messageId:number,trigger:HTMLElement) {
+    const boundary=scrollRef.current;
+    const next=boundary&&measureActiveMessageMenu(messageId,trigger,boundary);
+    if(!next?.room.usable)return false;
+    activeMessageMenuRef.current=next;setActiveMessageMenu(next);return true;
+  }
   useLayoutEffect(() => {
     const boundary = scrollRef.current;
     if (!boundary) return;
     const pointer = window.matchMedia("(hover: none), (any-pointer: coarse)");
     const measure = () => {
+      const pane=messageMenuPane(boundary),viewport=messageMenuViewport();
       const room = measureMessageMenuRoom(
-        Math.min(boundary.clientWidth, Math.max(0, window.innerWidth - 8)),
-        Math.min(boundary.clientHeight, Math.max(0, window.innerHeight - 16)),
+        Math.max(0,Math.min(pane.right,viewport.right)-Math.max(pane.left,viewport.left)),
+        Math.max(0,Math.min(pane.bottom,viewport.bottom)-Math.max(pane.top,viewport.top)),
         pointer.matches,
       );
       setMessageMenuBounds(previous => previous?.boundary === boundary &&
         previous.room.width === room.width && previous.room.height === room.height &&
         previous.room.usable === room.usable ? previous : { boundary, room });
+      refreshMessageMenu();
     };
     measure();
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
     observer?.observe(boundary);
     pointer.addEventListener("change", measure);
     window.addEventListener("resize", measure);
+    boundary.addEventListener("scroll",refreshMessageMenu,{passive:true});
+    const viewport=window.visualViewport;
+    viewport?.addEventListener("resize",measure);
+    viewport?.addEventListener("scroll",refreshMessageMenu);
     return () => {
       observer?.disconnect();
       pointer.removeEventListener("change", measure);
       window.removeEventListener("resize", measure);
+      boundary.removeEventListener("scroll",refreshMessageMenu);
+      viewport?.removeEventListener("resize",measure);
+      viewport?.removeEventListener("scroll",refreshMessageMenu);
     };
-  }, []);
+  }, [refreshMessageMenu]);
+  // Observe only the currently open anchor/row and relevant conversation DOM
+  // changes, not a separate observer per message or a continuous frame loop.
+  const menuTrigger=activeMessageMenu?.trigger;
+  const menuTimeline=activeMessageMenu?.boundary;
+  useLayoutEffect(()=>{
+    if(!menuTrigger||!menuTimeline)return;
+    const row=menuTrigger.closest("[data-chat-row]");
+    const observer=typeof ResizeObserver==="function"?new ResizeObserver(refreshMessageMenu):null;
+    observer?.observe(menuTrigger);
+    if(row)observer?.observe(row);
+    const changes=typeof MutationObserver==="function"?new MutationObserver(refreshMessageMenu):null;
+    changes?.observe(menuTimeline,{childList:true,subtree:true,characterData:true});
+    return ()=>{observer?.disconnect();changes?.disconnect();};
+  },[menuTrigger,menuTimeline,refreshMessageMenu]);
   const messageMenuBoundary = messageMenuBounds?.boundary;
   const messageMenuRoom = messageMenuBounds?.room ?? null;
   const menuUsable = !!messageMenuRoom?.usable;
   const messageMenuModifiers = useMemo<MenuProps["modifiers"]>(() => messageMenuBoundary ? [
-    { name: "flip", options: { boundary: messageMenuBoundary, padding: MESSAGE_MENU_INSET } },
+    // The side-specific height already fits above or below the trigger.
+    // Keep Popper's horizontal clamping, but never vertically shift through
+    // the anchor or flip to the side for which this height was not measured.
     { name: "preventOverflow", options: {
-      boundary: messageMenuBoundary, padding: MESSAGE_MENU_INSET, altAxis: true, tether: false,
+      boundary: messageMenuBoundary, padding: MESSAGE_MENU_INSET, altAxis: false, tether: false,
     } },
   ] : undefined, [messageMenuBoundary]);
   const explainMenuSpace = () => toast({
@@ -1088,6 +1200,55 @@ function ChatSession({
     setOriginalReply(null);
     setSearchOpen(false);
   });
+  const imagePreviewBlocked = !canSend || !reactionVisible || searchOpen || directTransferOpen ||
+    pins.state.open || attachmentBatch.busy || recording || sending || confirmClear || confirmDel != null;
+
+  function imagePreviewSourceCurrent(selection: OpenChatImagePreview) {
+    if (!active.current || document.hidden || scrollRef.current !== selection.timeline ||
+        tools.current?.scope !== selection.scope || !selection.scope.isCurrent()) return false;
+    const { reference, source, opener, timeline } = selection;
+    const now = currentSingleImage(currentReplyRows.current, reference.message, reference.locator);
+    if (!now || now.name !== reference.name) return false;
+    const row = loadedChatFileRow(timeline, reference);
+    return !!row?.contains(opener) && row.contains(source) && source.isConnected &&
+      source.parentElement === opener.parentElement &&
+      loadedPreviewImage(source, reference.locator, window.location.origin);
+  }
+
+  function openImagePreview(message: number, locator: string, opener: HTMLButtonElement, source: HTMLImageElement) {
+    const timeline = scrollRef.current, scope = tools.current?.scope;
+    if (imagePreviewBlocked || imagePreviewRef.current || !timeline || !scope ||
+        directTransferVisible.current || sendingRef.current || attachmentBatch.busy || voice.current) return;
+    const reference = currentSingleImage(currentReplyRows.current, message, locator);
+    if (!reference) return;
+    const selection = { reference, opener, source, timeline, scope };
+    if (!imagePreviewSourceCurrent(selection)) return;
+    imagePreviewRef.current = selection;
+    setImagePreview(selection);
+  }
+
+  function closeImagePreview(restoreFocus = false) {
+    const selection = imagePreviewRef.current;
+    imagePreviewRef.current = null;
+    setImagePreview(null);
+    if (!restoreFocus || !selection) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!imagePreviewRef.current && imagePreviewSourceCurrent(selection) &&
+          !selection.opener.disabled && !selection.opener.closest('[inert],[aria-hidden="true"]')) {
+        selection.opener.focus({ preventScroll: true });
+      }
+    }));
+  }
+
+  // Fence the canvas immediately on a replaced/deleted row, access loss,
+  // hidden tab or another conversation surface taking over. The existing
+  // ChatSession lifetime still disposes everything on a conversation switch.
+  const imagePreviewAdmitted = imagePreview != null && !imagePreviewBlocked &&
+    currentSingleImage(messages, imagePreview.reference.message, imagePreview.reference.locator)?.name === imagePreview.reference.name;
+  useLayoutEffect(() => {
+    if (imagePreview && (!imagePreviewAdmitted || !imagePreviewSourceCurrent(imagePreview))) closeImagePreview();
+  }, [imagePreview, imagePreviewAdmitted, messages]);
+
   useLayoutEffect(() => {
     const saved = anchor.current;
     anchor.current = null;
@@ -1197,12 +1358,12 @@ function ChatSession({
   const lastVisibleId = liveMessages[liveMessages.length - 1]?.id;
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!authorized || searchOpen || directTransferOpen || lastVisibleId == null || !scroller) return;
+    if (!authorized || searchOpen || directTransferOpen || imagePreviewOpen || lastVisibleId == null || !scroller) return;
     const tail = scroller.querySelector<HTMLElement>(`[data-chat-row="${lastVisibleId}"]`);
     if (!tail) return;
     let marked = false;
     const seen = () => {
-      if (marked || !active.current || directTransferVisible.current || document.hidden || !document.hasFocus()) return;
+      if (marked || !active.current || directTransferVisible.current || imagePreviewRef.current || document.hidden || !document.hasFocus()) return;
       // A rendered but off-screen row (e.g. while reading history) is unread.
       const row = tail.getBoundingClientRect(), pane = scroller.getBoundingClientRect();
       if (row.height <= 0 || row.width <= 0 || row.bottom <= Math.max(pane.top, 0) ||
@@ -1224,11 +1385,11 @@ function ChatSession({
       document.removeEventListener("visibilitychange", seen);
       window.removeEventListener("focus", seen);
     };
-  }, [authorized, lastVisibleId, searchOpen, directTransferOpen, onSeen]);
+  }, [authorized, lastVisibleId, searchOpen, directTransferOpen, imagePreviewOpen, onSeen]);
 
   // Prepending old rows must not scroll to the bottom or mark them as read.
   useEffect(() => {
-    if (lastVisibleId != null && lastVisibleId !== prevNewest.current && !showJump)
+    if (lastVisibleId != null && lastVisibleId !== prevNewest.current && !showJump && !imagePreviewRef.current)
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     prevNewest.current = lastVisibleId ?? null;
   }, [lastVisibleId, showJump]);
@@ -2094,6 +2255,10 @@ function ChatSession({
           ) : <Button type="button" size="sm" onClick={() => setReactionNotice(null)}>Dismiss</Button>}
         </Flex>
       )}
+      {imagePreview && imagePreviewAdmitted && <ChatImagePreviewDialog
+        key={`${imagePreview.reference.message}:${imagePreview.reference.locator}`}
+        reference={imagePreview.reference} source={imagePreview.source}
+        onClose={() => closeImagePreview(true)} />}
       <GroupPinsPanel controls={pins} />
       {searchOpen && (originalReply
         ? showOriginalDialog && reactionLifetime && <ReplyOriginalDialog
@@ -2186,10 +2351,12 @@ function ChatSession({
                 // carries nothing but the message.
                 const metaText = `${m.edited_at ? "edited · " : ""}${timeOf(m.created_at)}`;
 
+                const anchoredRoom=activeMessageMenu?.messageId===m.id?activeMessageMenu.room:null;
                 const actions = (
                   <Box flexShrink={0} alignSelf="center">
-                    <Menu isLazy lazyBehavior="keepMounted" placement={mine ? "top-end" : "top-start"}
-                      boundary={messageMenuBoundary} modifiers={messageMenuModifiers}>
+                    <Menu isLazy lazyBehavior="keepMounted" placement={`${anchoredRoom?.side??"top"}-${mine?"end":"start"}`}
+                      flip={false} gutter={MESSAGE_MENU_GUTTER} boundary={messageMenuBoundary} modifiers={messageMenuModifiers}
+                      onClose={()=>clearMessageMenu(m.id)}>
                       {({ isOpen, onClose, forceUpdate }) => <>
                       <MenuButton
                         as={IconButton}
@@ -2197,7 +2364,8 @@ function ChatSession({
                         // Keyboard focus enters Chakra's popup asynchronously.
                         // Tab at the still-focused trigger must close it too.
                         onKeyDown={(event) => {
-                          if (!menuUsable && ["Enter", " ", "ArrowUp", "ArrowDown"].includes(event.key)) {
+                          if (!isOpen && ["Enter", " ", "ArrowUp", "ArrowDown"].includes(event.key) &&
+                              !prepareMessageMenu(m.id,event.currentTarget)) {
                             event.preventDefault();
                             explainMenuSpace();
                             return;
@@ -2205,7 +2373,7 @@ function ChatSession({
                           if (isOpen && event.key === "Tab") onClose();
                         }}
                         onClick={(event) => {
-                          if (!menuUsable) { event.preventDefault(); explainMenuSpace(); }
+                          if (!isOpen && !prepareMessageMenu(m.id,event.currentTarget)) { event.preventDefault(); explainMenuSpace(); }
                         }}
                         aria-label={`Message actions for message ${m.id}`}
                         title={menuUsable ? "Message actions" : "Expand the conversation to use message actions"}
@@ -2226,12 +2394,12 @@ function ChatSession({
                         <MessageMenuList
                           open={isOpen}
                           dismiss={onClose}
-                          room={messageMenuRoom}
+                          room={anchoredRoom}
                           reposition={forceUpdate}
                           aria-label={`Actions for message ${m.id}`}
                           minW="0"
-                          w={`${messageMenuRoom?.width ?? 0}px`}
-                          maxH={`${messageMenuRoom?.height ?? 0}px`}
+                          w={`${anchoredRoom?.width ?? 0}px`}
+                          maxH={`${anchoredRoom?.height ?? 0}px`}
                           overflowY="auto"
                           overflowX="hidden"
                           p="3px"
@@ -2343,7 +2511,9 @@ function ChatSession({
                         overflow="hidden"
                         boxShadow="0 1px 1px rgba(0,0,0,0.14)"
                       >
-                        <MediaImage src={att.url} name={att.name} />
+                        <MediaImage key={att.url} src={att.url} name={att.name}
+                          previewBlocked={imagePreviewBlocked}
+                          onPreview={(opener, source) => openImagePreview(m.id, att.url, opener, source)} />
                       </Box>
                     ) : (
                       <Box
@@ -2396,10 +2566,6 @@ function ChatSession({
                                 textAlign="left"
                                 cursor="pointer"
                                 onClick={() => {
-                                  if (att.kind === "image") {
-                                    window.open(att.url, "_blank", "noopener");
-                                    return;
-                                  }
                                   // Files download directly; navigating to the
                                   // URL would just render it in a new tab.
                                   api
