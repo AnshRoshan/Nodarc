@@ -12,7 +12,7 @@ import {
   Switch,
   Text,
 } from "@chakra-ui/react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   VscCheck,
   VscChevronDown,
@@ -30,6 +30,7 @@ import {
 } from "./ChatView";
 import { Group, GroupThreadSummary, Me, Member } from "./api";
 import ChatAvatar from "./ChatAvatar";
+import type { DraftContext, DraftPresence, DraftTarget } from "./chatDraftBank";
 import {
   ConversationFilter,
   conversationMatchesFilter,
@@ -37,6 +38,9 @@ import {
 } from "./chatConversationFilter";
 
 export type ChatTarget = { kind: "group" } | { kind: "dm"; userId: number };
+
+type NavigationDrafts = { source: DraftPresence; context: DraftContext | null };
+type RowDraft = NavigationDrafts & { target: DraftTarget };
 
 type Props = {
   me: Me;
@@ -50,6 +54,7 @@ type Props = {
   dmUnread?: Record<number, number>;
   dmPreview?: Record<number, string>;
   dmAt?: Record<number, number>;
+  draftPresence?: NavigationDrafts;
   presence?: Record<number, boolean>;
   // Chat appearance prefs — the sidebar hosts the wallpaper picker.
   prefs: ChatPrefs;
@@ -97,12 +102,22 @@ function SectionLabel({ label, count }: { label: string; count: number }) {
   );
 }
 
+// Observe a single already-admitted row. The boolean snapshot is stable
+// while editing retained text and never includes the text or other targets.
+function DraftIndicator({ source, context, target }: RowDraft) {
+  const retained = useSyncExternalStore(source.subscribe, () => source.has(context, target));
+  return retained ? (
+    <Text as="span" fontSize="xs" fontWeight={600} color="state.warn" flexShrink={0}>Draft</Text>
+  ) : null;
+}
+
 function Row({
   active,
   label,
   sub,
   avatarName,
   badge,
+  draft,
   unread = 0,
   online,
   time,
@@ -114,6 +129,7 @@ function Row({
   sub?: string;
   avatarName?: string;
   badge?: string;
+  draft?: RowDraft;
   unread?: number;
   online?: boolean; // undefined => no presence dot (e.g. group chats)
   time?: string;
@@ -175,13 +191,17 @@ function Row({
           </Text>
         </Flex>
         <Flex justify="space-between" align="center" gap={2} mt="1px">
-          <Text
-            fontSize="xs"
-            color={unread > 0 ? "ink.muted" : "ink.subtle"}
-            isTruncated
-          >
-            {sub || "\u00A0"}
-          </Text>
+          <Flex minW={0} flex={1} align="center" gap={1}>
+            {draft && <DraftIndicator {...draft} />}
+            <Text
+              fontSize="xs"
+              minW={0}
+              color={unread > 0 ? "ink.muted" : "ink.subtle"}
+              isTruncated
+            >
+              {sub || "\u00A0"}
+            </Text>
+          </Flex>
           {badge && (
             <Badge
               colorScheme="brand"
@@ -225,6 +245,7 @@ function ChatChannels({
   dmUnread,
   dmPreview,
   dmAt,
+  draftPresence,
   presence,
   prefs,
   onPrefsChange,
@@ -284,6 +305,7 @@ function ChatChannels({
           avatarName={p.name || p.email}
           label={p.name || p.email}
           sub={dmPreview?.[p.id]}
+          draft={draftPresence && { ...draftPresence, target: { kind: "dm", id: p.id } }}
           badge={p.role === "admin" ? "admin" : undefined}
           unread={dmUnread?.[p.id]}
           online={presence?.[p.id] ?? false}
@@ -301,6 +323,7 @@ function ChatChannels({
         avatarName={groupLabel(g)}
         label={groupLabel(g)}
         sub={t?.body ?? "No messages yet"}
+        draft={draftPresence && { ...draftPresence, target: { kind: "group", id: g.id } }}
         unread={t?.unread}
         time={t && t.at ? listTime(t.at) : undefined}
         onClick={() => onSelectGroup(g.id)}

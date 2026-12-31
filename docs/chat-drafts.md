@@ -7,6 +7,12 @@ exact viewer, organization and conversation, after a fresh authorized chat
 read. Drafts are not stored in localStorage, browser files, or the server.
 Closing or reloading the workspace discards them.
 
+The conversation list marks an already available conversation with **Draft**
+only while its ordinary new-message text is actually retained in this session.
+This marker does not reveal text or reorder the list, change unread counts,
+or make a conversation available. It disappears on submit, discard, oversized replacement, and observed access
+or account changes. Text refused by the capacity limit has no marker.
+
 The bank retains up to 16 drafts, each at most 8,000 UTF-8 bytes. If the limit
 is reached, the composer warns that its current text will not be retained; it
 does not evict another conversation's draft or resurrect a shorter obsolete
