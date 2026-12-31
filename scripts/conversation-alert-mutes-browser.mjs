@@ -236,15 +236,37 @@ try {
       };
       const openAlertOptions=async (key="Enter")=>{
         const current=(await bell.getAttribute("aria-label")).split(": ").at(-1);
-        await press(bell,key);
-        await popup.waitFor();
-        await popup.getByText("Until you leave this organization or reload. General settings still apply. Unread counts stay.",{exact:true}).waitFor();
-        assert.equal(await popup.getByRole("radio",{name:current,exact:true}).isChecked(),true);
-        await page.waitForFunction(()=>document.activeElement?.matches('input[type="radio"]:checked') &&
-          !!document.activeElement.closest('[aria-label="Conversation alert mode"]'));
-        assert.equal(await popup.evaluate(el=>{
-          const r=el.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1;
-        }),true,"alert options exceed viewport");
+        try {
+          await press(bell,key);
+          await popup.waitFor();
+          await popup.getByText("Until you leave this organization or reload. General settings still apply. Unread counts stay.",{exact:true}).waitFor();
+          assert.equal(await popup.getByRole("radio",{name:current,exact:true}).isChecked(),true);
+          await page.waitForFunction(()=>document.activeElement?.matches('input[type="radio"]:checked') &&
+            !!document.activeElement.closest('[aria-label="Conversation alert mode"]'));
+          assert.equal(await popup.evaluate(el=>{
+            const r=el.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1;
+          }),true,"alert options exceed viewport");
+        } catch(error) {
+          // Bounded diagnostics only after a failure, with no message text,
+          // identifiers, credentials, or DOM markup. Keep assertion intact.
+          const state=await page.evaluate(()=>{
+            const opener=document.querySelector('button[aria-label^="Conversation alerts for this visit:"]');
+            const panel=document.querySelector('[aria-label="Conversation alert mode"]');
+            const active=document.activeElement,style=panel?getComputedStyle(panel):null;
+            const checked=panel?.querySelectorAll('input[type="radio"]:checked')??[];
+            const bounds=panel?.getBoundingClientRect();
+            return {hasFocus:document.hasFocus(),documentHidden:document.hidden,
+              expanded:opener?.getAttribute("aria-expanded"),display:style?.display,
+              visibility:style?.visibility,opacity:style?.opacity,
+              width:bounds?.width,height:bounds?.height,
+              checkedCount:checked.length,checkedDisabled:checked[0]?.disabled,
+              activeTag:active?.tagName,activeRole:active?.getAttribute("role"),
+              activeIsBell:active===opener,activeInPanel:!!panel&&panel.contains(active),
+              activeIsCheckedRadio:!!active?.matches('input[type="radio"]:checked')};
+          }).catch(()=>({unavailable:true}));
+          console.error("Synthetic alert popup open failure",width,key,JSON.stringify(state));
+          throw error;
+        }
       };
       const chooseMode=async (mode,key="Enter")=>{
         await openAlertOptions(key);
@@ -350,9 +372,25 @@ try {
       const created=await alerts();
       assert.equal(created.soundStarts,beforeDesktop.soundStarts);
       assert.equal(created.permissionRequests,0);
-      await chooseMode("muted");await pressed(true);
-      assert.equal((await alerts()).desktop.at(-1).closed,true,"explicit mute did not close this thread's desktop alert");
+      assert.equal(created.desktop.at(-1).closed,false,"desktop notice was not open before return");
+      // Background delivery is synthetic. An actual user must return to the
+      // app before keyboard interaction; restore its foreground projection,
+      // keeping the exact already-created desktop notice available to mute.
       await page.evaluate(()=>window.qaFixture.setFocused(true));
+      await page.waitForFunction(()=>document.hasFocus()&&!document.hidden);
+      assert.deepEqual(await alerts(),created,"foreground return changed or replayed the desktop notice");
+      // Re-open normally on the returned foreground app. Escape must close
+      // only the options and restore the bell, without changing delivery.
+      await openAlertOptions("Space");
+      await page.keyboard.press("Escape");
+      await alertOptionsClosed("foreground return Escape");await bellFocused();
+      assert.deepEqual(await alerts(),created,"opening/closing options changed or replayed the desktop notice");
+      await chooseMode("muted");await pressed(true);
+      const mutedAlerts=await alerts();
+      assert.equal(mutedAlerts.desktop.at(-1).closed,true,"explicit mute did not close this thread's desktop alert");
+      assert.deepEqual(mutedAlerts,{...created,desktop:created.desktop.map((notice,index)=>
+        index===created.desktop.length-1?{...notice,closed:true}:notice
+      )},"explicit mute altered another notice, sound or permission state");
 
       // Current accepted group projection disappears and reappears with the
       // same numeric ID: the old visit choice must not resurrect.
