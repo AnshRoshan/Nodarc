@@ -40,7 +40,7 @@ jobs:
 
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +55,18 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/nodarc-showcase"
           node docs/site/build.mjs "$RUNNER_TEMP/nodarc-showcase/site"
+      - name: Install pinned browser test tooling
+        env:
+          NODARC_DEMO_DEPS: ${{ runner.temp }}/nodarc-demo-browser-deps
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-demo-browsers
+        run: |
+          npm install --prefix "$NODARC_DEMO_DEPS" --no-save --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$NODARC_DEMO_DEPS/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify desktop and mobile interactive demo in Chromium
+        env:
+          NODARC_DEMO_DEPS: ${{ runner.temp }}/nodarc-demo-browser-deps
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-demo-browsers
+        run: node docs/site/browser-smoke.mjs "$RUNNER_TEMP/nodarc-showcase/site"
       - name: Upload reviewed static artifact
         if: github.event_name == 'workflow_dispatch' && github.repository == 'AnshRoshan/Nodarc' && github.ref == 'refs/heads/main' && inputs.publish
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

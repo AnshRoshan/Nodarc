@@ -105,6 +105,27 @@ test("demo enforces finite local data and fresh fixtures on reset", () => {
   assert.equal(addNote(demo,"capacity"),null);
   assert.equal(removeNote(demo,1),true);assert.equal(removeNote(demo,1),false);
   const fresh=createDemo();
-  assert.equal(fresh.threads.launch.length,3);assert.deepEqual(fresh.pins.launch,[1]);
+  assert.equal(fresh.threads.launch.length,5);assert.deepEqual(fresh.pins.launch,[1]);
   assert.equal(fresh.notes.length,3);assert.notEqual(fresh.brief,demo.brief);
+});
+
+test("demo has one static exit and exposes reply and pin only in the closed message sheet", async () => {
+  const html = await readFile(join(source, "demo.html"), "utf8");
+  const exits = [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)]
+    .filter(([, , label]) => label.replace(/<[^>]*>/g, "").trim() === "Exit demo");
+  assert.equal(exits.length, 1);
+  assert.match(exits[0][1], /href="\.\/index\.html"/);
+
+  const sheet = html.match(/<dialog\b([^>]*\bid="action-sheet"[^>]*)>([\s\S]*?)<\/dialog>/i);
+  assert.ok(sheet, "message actions should live in a native dialog");
+  assert.doesNotMatch(sheet[1], /\sopen\b/i, "no message menu on first paint");
+  assert.match(sheet[2], /<button[^>]*id="action-reply"[^>]*>Reply<\/button>/);
+  assert.match(sheet[2], /<button[^>]*id="action-pin"[^>]*>Pin message<\/button>/);
+  assert.doesNotMatch(html.replace(sheet[0], ""), /<button\b[^>]*>\s*(Reply|(?:Un)?pin(?: message)?)\s*<\/button>/i);
+
+  // Dynamic message rows must use a single action entry point as well.
+  const js = await readFile(join(source, "demo.js"), "utf8");
+  const render = js.slice(js.indexOf("function renderMessages()"), js.indexOf("function renderPins()"));
+  assert.match(render, /openActions\(msg\.id, more\)/);
+  assert.doesNotMatch(render, /action\(\s*["'](?:Reply|(?:Un)?pin(?: message)?)["']/i);
 });
