@@ -1,6 +1,7 @@
 // Optional mounted regression: NODE_PATH=<app and test modules> node scripts/chat-edit-delete-browser.mjs
 // Requires esbuild, Playwright and local Chromium; synthetic transport only.
 import assert from "node:assert/strict";
+import { assertAvailableMessageMenuRoom, assertMessageMenuGeometry } from "./message-menu-browser-geometry.mjs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,8 +58,8 @@ const bundle = await build({
 const browser=await chromium.launch({headless:true,...(process.env.CORTEX_TEST_CHROMIUM
   ? {executablePath:process.env.CORTEX_TEST_CHROMIUM}:{})});
 try {
-  for(const mode of ["malformed","refused"]){
-    const group=mode==="malformed",page=await browser.newPage({viewport:{width:group?390:1280,height:800},hasTouch:group,serviceWorkers:"block"});
+  for(const [mode,width] of [["malformed",320],["malformed",390],["refused",1280]]){
+    const group=mode==="malformed",page=await browser.newPage({viewport:{width,height:800},hasTouch:group,serviceWorkers:"block"});
     try {
       const url="https://chat.example.invalid/"+(group?"group":"dm"),errors=[],unexpected=[];
       page.on("pageerror",e=>errors.push(e.message));
@@ -103,6 +104,7 @@ try {
         const touchTarget=await more.boundingBox();
         assert.ok(touchTarget&&touchTarget.width>=44&&touchTarget.height>=44);
       }
+      await assertAvailableMessageMenuRoom(more);
       await more.focus();await more.press("Enter");await menu.waitFor();
       await page.waitForFunction(()=>{
         const el=document.activeElement?.closest('[role="menu"]');
@@ -113,6 +115,7 @@ try {
       assert.ok(bounds&&viewport&&bounds.width>=(group?264:212)&&bounds.width<=(group?272:220));
       assert.ok(bounds.height<=(group?352:276));
       assert.ok(bounds.x>=-1&&bounds.y>=-1&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1);
+      await assertMessageMenuGeometry(page,more);
       const reactionBounds=await menu.getByRole("menuitem",{name:"React with 👍",exact:true}).boundingBox();
       const editBounds=await edit.boundingBox();
       assert.ok(reactionBounds&&editBounds);
@@ -142,7 +145,8 @@ try {
       await more.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
         !document.activeElement?.closest('[role="menu"]'));
-      await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      await more.click();await menu.waitFor();await assertMessageMenuGeometry(page,more);
+      await composer.click();await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
       await composer.fill("Ordinary separate draft");await more.click();await edit.click();await save.waitFor();
       await page.waitForFunction(()=>document.activeElement===document.querySelector("textarea"));

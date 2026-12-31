@@ -7,11 +7,12 @@ import {
   Flex,
   HStack,
   Icon,
+  IconButton,
   Input,
   Switch,
   Text,
 } from "@chakra-ui/react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   VscCheck,
   VscChevronDown,
@@ -229,6 +230,11 @@ function ChatChannels({
   onPrefsChange,
 }: Props) {
   const [query, setQuery] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  function clearConversationSearch() {
+    setQuery("");
+    searchInput.current?.focus({ preventScroll: true });
+  }
   // People first: this is a messenger, and the thing you came to do is write
   // to a person, not browse channels.
   const [tab, setTab] = useState<ConversationFilter>("people");
@@ -326,26 +332,45 @@ function ChatChannels({
           bg="surface.hover"
           borderRadius="lg"
           px={2.5}
-          py={1.5}
+          minH={{ base: "44px", md: "32px" }}
+          sx={{ "@media (pointer: coarse)": { minHeight: "44px" } }}
         >
           <Icon as={VscSearch} color="ink.subtle" flexShrink={0} />
           <Input
+            ref={searchInput}
             variant="unstyled"
             size="sm"
             fontSize="sm"
+            flex={1}
+            minW={0}
             aria-label="Search conversations or people"
             placeholder="Search conversations or people…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.stopPropagation();
+                clearConversationSearch();
+              }
+            }}
           />
           {query && (
-            <Icon
-              as={VscClose}
+            <IconButton
+              type="button"
+              aria-label="Clear conversation search"
+              title="Clear conversation search"
+              icon={<Icon as={VscClose} boxSize="14px" />}
+              variant="ghost"
+              size="xs"
               color="ink.subtle"
               flexShrink={0}
-              cursor="pointer"
-              boxSize="14px"
-              onClick={() => setQuery("")}
+              w={{ base: "44px", md: "28px" }}
+              h={{ base: "44px", md: "28px" }}
+              minW={{ base: "44px", md: "28px" }}
+              minH={{ base: "44px", md: "28px" }}
+              sx={{ "@media (pointer: coarse)": { width: "44px", height: "44px", minWidth: "44px", minHeight: "44px" } }}
+              onClick={clearConversationSearch}
             />
           )}
         </Flex>

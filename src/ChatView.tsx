@@ -13,6 +13,7 @@ import {
   MenuItem,
   MenuList,
   type MenuListProps,
+  type MenuProps,
   Portal,
   Spinner,
   Text,
@@ -74,10 +75,13 @@ import { createChatAttachmentBatch } from "./chatAttachmentBatch";
 import { createConversationClearGuard, createMessageDeliveryGuard, discardHistoryAfterFreshRead } from "./chatMessageDelivery";
 import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import { bindMessageMenuTabDismiss } from "./messageMenuTabDismiss";
+import { measureMessageMenuRoom, MESSAGE_MENU_INSET, type MessageMenuRoom } from "./messageMenuBoundary";
 import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
 import LoadedConversationFiles from "./LoadedConversationFiles";
+import LoadedConversationReplies from "./LoadedConversationReplies";
+import { loadedReplyTargetRow } from "./chatLoadedReplyIndex";
 import { loadedChatFileRow } from "./chatLoadedFileIndex";
 import ConversationSearch from "./ConversationSearch";
 import ReplyOriginalDialog, { type ReplyOriginalReference } from "./ReplyOriginalDialog";
@@ -265,23 +269,30 @@ function ReactionItems({ onPick, disabled }: { onPick: (emoji: string) => void; 
 // Chakra's own menu keydown handler prevents Tab without closing. Bind
 // the capture handler to the actual portalled MenuList node, not the window
 // or document, so only this open message menu receives the dismissal.
-function MessageMenuList({ open, dismiss, ...props }: MenuListProps & {
+function MessageMenuList({ open, dismiss, reposition, room, ...props }: MenuListProps & {
   open: boolean;
   dismiss: () => void;
+  reposition?: () => void;
+  room: MessageMenuRoom | null;
 }) {
   const menu = useRef<HTMLDivElement>(null);
+  const visible = open && !!room?.usable;
   useLayoutEffect(() => {
-    if (!open || !menu.current) return;
+    if (open && !visible) { dismiss(); return; }
+    if (!visible || !menu.current) return;
     return bindMessageMenuTabDismiss(menu.current, dismiss);
-  }, [open, dismiss]);
+  }, [open, visible, dismiss]);
+  useLayoutEffect(() => {
+    if (visible) reposition?.();
+  }, [visible, room?.width, room?.height, reposition]);
   // Motion's child can retain explicit visibility:visible and opacity:0
   // after the positioning wrapper becomes hidden. A closed menu must
   // disappear from layout, hit testing, keyboard and accessibility even
   // if that animation never finishes. Keep the component mounted so
   // Chakra's normal focus restoration and pending copy state survive.
   return <MenuList {...props} ref={menu}
-    style={open ? props.style : { ...props.style, display: "none" }}
-    aria-hidden={open ? props["aria-hidden"] : true} />;
+    style={visible ? props.style : { ...props.style, display: "none" }}
+    aria-hidden={visible ? props["aria-hidden"] : true} />;
 }
 
 // A real menu registers each emoji with Chakra's arrow-key navigation.
@@ -887,6 +898,51 @@ function ChatSession({
   const [presence, setPresence] = useState<Record<number, Presence>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Measure the existing message scroller once per conversation. A body
+  // portal otherwise uses the viewport boundary and can cover the composer
+  // even when Popper considers the menu fully visible.
+  const [messageMenuBounds, setMessageMenuBounds] = useState<{
+    boundary: HTMLDivElement; room: MessageMenuRoom;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const boundary = scrollRef.current;
+    if (!boundary) return;
+    const pointer = window.matchMedia("(hover: none), (any-pointer: coarse)");
+    const measure = () => {
+      const room = measureMessageMenuRoom(
+        Math.min(boundary.clientWidth, Math.max(0, window.innerWidth - 8)),
+        Math.min(boundary.clientHeight, Math.max(0, window.innerHeight - 16)),
+        pointer.matches,
+      );
+      setMessageMenuBounds(previous => previous?.boundary === boundary &&
+        previous.room.width === room.width && previous.room.height === room.height &&
+        previous.room.usable === room.usable ? previous : { boundary, room });
+    };
+    measure();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(boundary);
+    pointer.addEventListener("change", measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      pointer.removeEventListener("change", measure);
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+  const messageMenuBoundary = messageMenuBounds?.boundary;
+  const messageMenuRoom = messageMenuBounds?.room ?? null;
+  const menuUsable = !!messageMenuRoom?.usable;
+  const messageMenuModifiers = useMemo<MenuProps["modifiers"]>(() => messageMenuBoundary ? [
+    { name: "flip", options: { boundary: messageMenuBoundary, padding: MESSAGE_MENU_INSET } },
+    { name: "preventOverflow", options: {
+      boundary: messageMenuBoundary, padding: MESSAGE_MENU_INSET, altAxis: true, tether: false,
+    } },
+  ] : undefined, [messageMenuBoundary]);
+  const explainMenuSpace = () => toast({
+    title: "Expand the conversation to open message actions.",
+    description: "Dismiss the keyboard or make the chat pane larger.",
+    status: "info", duration: 3000,
+  });
   // Floating “jump to latest” pill: appears when you've scrolled away from the
   // bottom so a long thread never leaves you stranded.
   const [showJump, setShowJump] = useState(false);
@@ -2078,6 +2134,23 @@ function ChatSession({
               });
               return true;
             }} />}
+          {authorized && reactionVisible && !directTransferOpen && <LoadedConversationReplies
+            messages={messages} jump={target => {
+              const timeline = scrollRef.current, scope = tools.current?.scope;
+              const current = () => active.current && !document.hidden && !directTransferVisible.current &&
+                !!scope && !scope.signal.aborted && scope.isCurrent() && tools.current?.scope === scope &&
+                scrollRef.current === timeline;
+              if (!current() || !loadedReplyTargetRow(timeline, currentReplyRows.current, target)) return false;
+              tools.current?.search.clear();
+              setSearchOpen(false);
+              requestAnimationFrame(() => {
+                if (!current()) return;
+                const row = loadedReplyTargetRow(timeline, currentReplyRows.current, target);
+                row?.focus({ preventScroll:true });
+                row?.scrollIntoView({ block:"center" });
+              });
+              return true;
+            }} />}
         </ConversationSearch>)}
       <Flex flex={1} minH={0} position="relative">
         <Box
@@ -2128,16 +2201,27 @@ function ChatSession({
 
                 const actions = (
                   <Box flexShrink={0} alignSelf="center">
-                    <Menu isLazy lazyBehavior="keepMounted" placement={mine ? "bottom-end" : "bottom-start"}>
-                      {({ isOpen, onClose }) => <>
+                    <Menu isLazy lazyBehavior="keepMounted" placement={mine ? "top-end" : "top-start"}
+                      boundary={messageMenuBoundary} modifiers={messageMenuModifiers}>
+                      {({ isOpen, onClose, forceUpdate }) => <>
                       <MenuButton
                         as={IconButton}
                         type="button"
                         // Keyboard focus enters Chakra's popup asynchronously.
                         // Tab at the still-focused trigger must close it too.
-                        onKeyDown={(event) => { if (isOpen && event.key === "Tab") onClose(); }}
+                        onKeyDown={(event) => {
+                          if (!menuUsable && ["Enter", " ", "ArrowUp", "ArrowDown"].includes(event.key)) {
+                            event.preventDefault();
+                            explainMenuSpace();
+                            return;
+                          }
+                          if (isOpen && event.key === "Tab") onClose();
+                        }}
+                        onClick={(event) => {
+                          if (!menuUsable) { event.preventDefault(); explainMenuSpace(); }
+                        }}
                         aria-label={`Message actions for message ${m.id}`}
-                        title="Message actions"
+                        title={menuUsable ? "Message actions" : "Expand the conversation to use message actions"}
                         icon={<Icon as={VscEllipsis} boxSize="18px" />}
                         size="sm"
                         variant="ghost"
@@ -2155,10 +2239,12 @@ function ChatSession({
                         <MessageMenuList
                           open={isOpen}
                           dismiss={onClose}
+                          room={messageMenuRoom}
+                          reposition={forceUpdate}
                           aria-label={`Actions for message ${m.id}`}
                           minW="0"
-                          w="min(216px, calc(100vw - 16px))"
-                          maxH="min(276px, calc(100dvh - 24px))"
+                          w={`${messageMenuRoom?.width ?? 0}px`}
+                          maxH={`${messageMenuRoom?.height ?? 0}px`}
                           overflowY="auto"
                           overflowX="hidden"
                           p="3px"
@@ -2171,8 +2257,11 @@ function ChatSession({
                             "& [data-quick-reaction]": { padding: 0, fontSize: "16px" },
                             "& .chakra-menu__icon-wrapper": { fontSize: "16px", marginInlineEnd: "8px" },
                             "@media (hover: none), (any-pointer: coarse)": {
-                              width: "min(272px, calc(100vw - 16px))",
-                              maxHeight: "min(352px, calc(100dvh - 24px))",
+                              // Keep all six 44px reaction targets when a
+                              // short touch pane scrolls; avoid a classic
+                              // scrollbar consuming the row's inner width.
+                              scrollbarWidth: "none",
+                              "&::-webkit-scrollbar": { display: "none" },
                               "& [role=menuitem]": { minHeight: "44px" },
                               "& [data-quick-reaction]": { fontSize: "18px" },
                             },
