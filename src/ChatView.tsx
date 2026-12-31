@@ -58,6 +58,7 @@ import {
   VscClose,
   VscComment,
   VscFile,
+  VscOpenPreview,
   VscSearch,
   VscReply,
 } from "react-icons/vsc";
@@ -71,6 +72,9 @@ import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
+import ChatImagePreviewDialog from "./ChatImagePreviewDialog";
+import { currentSingleImage, loadedPreviewImage, type ChatImageReference } from "./chatImagePreview";
+import type { ChatHistoryScope } from "./chatHistoryPagination";
 import LoadedConversationFiles from "./LoadedConversationFiles";
 import { loadedChatFileRow } from "./chatLoadedFileIndex";
 import ConversationSearch from "./ConversationSearch";
@@ -624,10 +628,14 @@ function MediaImage({
   src,
   name,
   compact,
+  onPreview,
+  previewBlocked,
 }: {
   src: string;
   name: string;
   compact?: boolean;
+  onPreview?: (opener: HTMLButtonElement, image: HTMLImageElement) => void;
+  previewBlocked?: boolean;
 }) {
   const [state, setState] = useState<"loading" | "ok" | "error">("loading");
   const marker = compact && isChatAttachmentLocator(src) ? {
@@ -655,8 +663,7 @@ function MediaImage({
       </Flex>
     );
   }
-  return (
-    <Box position="relative" {...marker}>
+  const frame = <>
       <Box
         as="img"
         src={src}
@@ -682,9 +689,37 @@ function MediaImage({
           <Spinner size="sm" color="ink.muted" />
         </Center>
       )}
-    </Box>
-  );
+    </>;
+  return <Box position="relative" {...marker}>
+    {frame}
+    {/* A sibling hit target keeps the original inline image exposed to
+        accessibility APIs and mounted while the preview is open. */}
+    {onPreview && state === "ok" && (
+      <Box as="button" type="button" position="absolute" inset={0} w="full" h="full"
+        bg="transparent" border={0} p={0} borderRadius="12px" cursor="pointer"
+        _focusVisible={{ outline:"2px solid", outlineColor:"brand.400", outlineOffset:"-2px" }}
+        aria-label={`Preview image ${name}`} title="Open image preview"
+        disabled={previewBlocked}
+        onClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
+          const image = event.currentTarget.parentElement?.querySelector("img");
+          if (!previewBlocked && image) onPreview(event.currentTarget, image);
+        }}>
+        <Center aria-hidden="true" position="absolute" bottom="6px" right="6px" boxSize="24px"
+          borderRadius="sm" bg="blackAlpha.700" color="white">
+          <Icon as={VscOpenPreview} boxSize="15px" />
+        </Center>
+      </Box>
+    )}
+  </Box>;
 }
+
+type OpenChatImagePreview = {
+  reference: ChatImageReference;
+  source: HTMLImageElement;
+  opener: HTMLButtonElement;
+  timeline: HTMLDivElement;
+  scope: ChatHistoryScope;
+};
 
 type Props = {
   draftBank?: ChatDraftBank;
@@ -807,6 +842,9 @@ function ChatSession({
   }
   const [searchOpen, setSearchOpen] = useState(false);
   const [originalReply, setOriginalReply] = useState<ReplyOriginalReference | null>(null);
+  const [imagePreview, setImagePreview] = useState<OpenChatImagePreview | null>(null);
+  const imagePreviewRef = useRef<OpenChatImagePreview | null>(null);
+  const imagePreviewOpen = imagePreview != null;
   const [directTransferOpen, setDirectTransferOpen] = useState(false);
   const directTransferVisible = useRef(false);
   const onDirectTransferOpen = useCallback((open: boolean) => {
@@ -1025,6 +1063,55 @@ function ChatSession({
     setOriginalReply(null);
     setSearchOpen(false);
   });
+  const imagePreviewBlocked = !canSend || !reactionVisible || searchOpen || directTransferOpen ||
+    pins.state.open || attachmentBatch.busy || recording || sending || confirmClear || confirmDel != null;
+
+  function imagePreviewSourceCurrent(selection: OpenChatImagePreview) {
+    if (!active.current || document.hidden || scrollRef.current !== selection.timeline ||
+        tools.current?.scope !== selection.scope || !selection.scope.isCurrent()) return false;
+    const { reference, source, opener, timeline } = selection;
+    const now = currentSingleImage(currentReplyRows.current, reference.message, reference.locator);
+    if (!now || now.name !== reference.name) return false;
+    const row = loadedChatFileRow(timeline, reference);
+    return !!row?.contains(opener) && row.contains(source) && source.isConnected &&
+      source.parentElement === opener.parentElement &&
+      loadedPreviewImage(source, reference.locator, window.location.origin);
+  }
+
+  function openImagePreview(message: number, locator: string, opener: HTMLButtonElement, source: HTMLImageElement) {
+    const timeline = scrollRef.current, scope = tools.current?.scope;
+    if (imagePreviewBlocked || imagePreviewRef.current || !timeline || !scope ||
+        directTransferVisible.current || sendingRef.current || attachmentBatch.busy || voice.current) return;
+    const reference = currentSingleImage(currentReplyRows.current, message, locator);
+    if (!reference) return;
+    const selection = { reference, opener, source, timeline, scope };
+    if (!imagePreviewSourceCurrent(selection)) return;
+    imagePreviewRef.current = selection;
+    setImagePreview(selection);
+  }
+
+  function closeImagePreview(restoreFocus = false) {
+    const selection = imagePreviewRef.current;
+    imagePreviewRef.current = null;
+    setImagePreview(null);
+    if (!restoreFocus || !selection) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!imagePreviewRef.current && imagePreviewSourceCurrent(selection) &&
+          !selection.opener.disabled && !selection.opener.closest('[inert],[aria-hidden="true"]')) {
+        selection.opener.focus({ preventScroll: true });
+      }
+    }));
+  }
+
+  // Fence the canvas immediately on a replaced/deleted row, access loss,
+  // hidden tab or another conversation surface taking over. The existing
+  // ChatSession lifetime still disposes everything on a conversation switch.
+  const imagePreviewAdmitted = imagePreview != null && !imagePreviewBlocked &&
+    currentSingleImage(messages, imagePreview.reference.message, imagePreview.reference.locator)?.name === imagePreview.reference.name;
+  useLayoutEffect(() => {
+    if (imagePreview && (!imagePreviewAdmitted || !imagePreviewSourceCurrent(imagePreview))) closeImagePreview();
+  }, [imagePreview, imagePreviewAdmitted, messages]);
+
   useLayoutEffect(() => {
     const saved = anchor.current;
     anchor.current = null;
@@ -1134,12 +1221,12 @@ function ChatSession({
   const lastVisibleId = liveMessages[liveMessages.length - 1]?.id;
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!authorized || searchOpen || directTransferOpen || lastVisibleId == null || !scroller) return;
+    if (!authorized || searchOpen || directTransferOpen || imagePreviewOpen || lastVisibleId == null || !scroller) return;
     const tail = scroller.querySelector<HTMLElement>(`[data-chat-row="${lastVisibleId}"]`);
     if (!tail) return;
     let marked = false;
     const seen = () => {
-      if (marked || !active.current || directTransferVisible.current || document.hidden || !document.hasFocus()) return;
+      if (marked || !active.current || directTransferVisible.current || imagePreviewRef.current || document.hidden || !document.hasFocus()) return;
       // A rendered but off-screen row (e.g. while reading history) is unread.
       const row = tail.getBoundingClientRect(), pane = scroller.getBoundingClientRect();
       if (row.height <= 0 || row.width <= 0 || row.bottom <= Math.max(pane.top, 0) ||
@@ -1161,11 +1248,11 @@ function ChatSession({
       document.removeEventListener("visibilitychange", seen);
       window.removeEventListener("focus", seen);
     };
-  }, [authorized, lastVisibleId, searchOpen, directTransferOpen, onSeen]);
+  }, [authorized, lastVisibleId, searchOpen, directTransferOpen, imagePreviewOpen, onSeen]);
 
   // Prepending old rows must not scroll to the bottom or mark them as read.
   useEffect(() => {
-    if (lastVisibleId != null && lastVisibleId !== prevNewest.current && !showJump)
+    if (lastVisibleId != null && lastVisibleId !== prevNewest.current && !showJump && !imagePreviewRef.current)
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     prevNewest.current = lastVisibleId ?? null;
   }, [lastVisibleId, showJump]);
@@ -2028,6 +2115,10 @@ function ChatSession({
           ) : <Button type="button" size="sm" onClick={() => setReactionNotice(null)}>Dismiss</Button>}
         </Flex>
       )}
+      {imagePreview && imagePreviewAdmitted && <ChatImagePreviewDialog
+        key={`${imagePreview.reference.message}:${imagePreview.reference.locator}`}
+        reference={imagePreview.reference} source={imagePreview.source}
+        onClose={() => closeImagePreview(true)} />}
       <GroupPinsPanel controls={pins} />
       {searchOpen && (originalReply
         ? showOriginalDialog && reactionLifetime && <ReplyOriginalDialog
@@ -2197,7 +2288,9 @@ function ChatSession({
                         overflow="hidden"
                         boxShadow="0 1px 1px rgba(0,0,0,0.14)"
                       >
-                        <MediaImage src={att.url} name={att.name} />
+                        <MediaImage key={att.url} src={att.url} name={att.name}
+                          previewBlocked={imagePreviewBlocked}
+                          onPreview={(opener, source) => openImagePreview(m.id, att.url, opener, source)} />
                       </Box>
                     ) : (
                       <Box
@@ -2250,10 +2343,6 @@ function ChatSession({
                                 textAlign="left"
                                 cursor="pointer"
                                 onClick={() => {
-                                  if (att.kind === "image") {
-                                    window.open(att.url, "_blank", "noopener");
-                                    return;
-                                  }
                                   // Files download directly; navigating to the
                                   // URL would just render it in a new tab.
                                   api

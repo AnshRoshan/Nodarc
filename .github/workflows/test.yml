@@ -104,6 +104,11 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
         run: node scripts/chat-attachment-links-browser.mjs
+      - name: Verify mounted canonical chat image preview
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/chat-image-preview-browser.mjs
       - name: Mounted scoped search filter regression
         env:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
