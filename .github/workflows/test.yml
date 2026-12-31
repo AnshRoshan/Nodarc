@@ -119,3 +119,10 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
         run: node scripts/chat-conversation-search-clear-browser.mjs
+      - name: Mounted synthetic voice call presenter and selected DM regression
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: |
+          node scripts/voice-call-presenter-browser.mjs
+          node scripts/direct-voice-call-workspace-browser.mjs
