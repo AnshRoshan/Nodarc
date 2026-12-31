@@ -80,7 +80,37 @@ try {
     const handle=await loc.elementHandle();
     await page.waitForFunction(el=>el===document.activeElement,handle);
   };
-  const tabToEntry=async label=>{await key("Tab");await focused(filter);await key("Tab");await focused(entry(label));};
+  const tabToEntry=async label=>{
+    const target=entry(label);
+    let phase="synthetic row readiness";
+    try {
+      // window.next schedules an ordinary React overview update. The inbox
+      // derives its saved row in a layout effect after that overview commits.
+      // Establish the row exists before testing its real native Tab order.
+      await target.waitFor({state:"visible"});
+      await focused(close);
+      phase="Tab to filter";
+      await key("Tab");await focused(filter);
+      phase="Tab to admitted row";
+      await key("Tab");await focused(target);
+    } catch(error) {
+      // Diagnostics only after a failed assertion. No content, bodies, IDs,
+      // requests or DOM markup. Keep the original keyboard failure intact.
+      const state=await page.evaluate(()=>{
+        const popup=document.querySelector('[role="dialog"][aria-label="Notifications"]');
+        const trigger=document.querySelector('button[aria-label="Notifications"]');
+        const active=document.activeElement,style=popup?getComputedStyle(popup):null;
+        return {expanded:trigger?.getAttribute("aria-expanded"),display:style?.display,
+          visibility:style?.visibility,opacity:style?.opacity,activeTag:active?.tagName,
+          activeRole:active?.getAttribute("role"),activeInPopup:!!popup&&popup.contains(active),
+          activeIsCheckbox:active instanceof HTMLInputElement&&active.type==="checkbox",
+          activeIsTrigger:active===trigger};
+      }).catch(()=>null);
+      console.error("Synthetic inbox keyboard failure",JSON.stringify({phase,state,
+        targetVisible:await target.isVisible().catch(()=>false)}));
+      throw error;
+    }
+  };
   const description=()=>trigger.evaluate(el=>el.getAttribute("aria-describedby")?.split(/\s+/)
     .map(id=>document.getElementById(id)?.textContent.trim()).filter(Boolean).join(" "));
   const navigations=()=>page.evaluate(()=>window.navigations);
