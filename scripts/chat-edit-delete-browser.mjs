@@ -127,47 +127,87 @@ try {
       }
       await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1");
-      await more.press("ArrowDown");await menu.waitFor();
-      // Visible isn't necessarily keyboard-focused: Chakra enters its menu
-      // after opening. Test Tab from a genuinely focused menu first.
-      await page.waitForFunction(()=>!!document.activeElement?.closest('[role="menu"]'));
-      await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
-      await page.waitForFunction(()=>!document.activeElement?.closest('[role="menu"]'));
-      // Tab can also reach the still-focused trigger during that handoff.
-      // Deliberately focus it while expanded and verify native traversal.
-      await more.press("ArrowDown");await menu.waitFor();
-      // Chakra refocuses the active menu item on each opening animation
-      // update. Near-final geometry is sufficient for bounding-box checks,
-      // but not for an intentional focus change while the menu remains open.
-      const expandedMenu=await more.getAttribute("aria-controls");
-      assert.ok(expandedMenu);
-      await page.waitForFunction(async id=>{
-        const settled=()=>{
-          const el=document.getElementById(id);
-          if(!el||!el.contains(document.activeElement))return false;
-          const css=getComputedStyle(el);
-          return css.transform==="none"&&css.opacity==="1"&&
-            el.getAnimations().every(animation=>animation.playState!=="running"&&!animation.pending);
-        };
-        if(!settled())return false;
-        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-        return settled();
-      },expandedMenu);
-      await more.focus();
-      assert.equal(await more.evaluate(el=>document.activeElement===el&&el.getAttribute("aria-expanded")==="true"),true);
-      // Confirm that the real browser-generated Tab arrived on the expanded
-      // trigger, not on a menu item that Chakra may have refocused.
-      await more.evaluate(el=>{
-        globalThis.fixture.expandedTriggerTab=false;
-        el.addEventListener("keydown",event=>{
-          globalThis.fixture.expandedTriggerTab=event.isTrusted&&event.key==="Tab"&&
-            event.target===el&&el.getAttribute("aria-expanded")==="true";
-        },{capture:true,once:true});
+      // The ordinary closed-trigger Tab destination is the exact reference
+      // for native traversal after either real menu-opening handoff path.
+      const focusFacts=()=>more.evaluate(trigger=>{
+        const active=document.activeElement, exact=document.getElementById(trigger.getAttribute("aria-controls"));
+        return {expanded:trigger.getAttribute("aria-expanded"), tag:active?.tagName,
+          role:active?.getAttribute("role"), label:active?.getAttribute("aria-label"),
+          onTrigger:active===trigger, inOwnMenu:!!exact?.contains(active),
+          display:exact?getComputedStyle(exact).display:null};
       });
-      await more.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
-      assert.equal(await page.evaluate(()=>globalThis.fixture.expandedTriggerTab),true);
-      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
-        !document.activeElement?.closest('[role="menu"]'));
+      const afterClosedTriggerTab=async()=>{
+        await page.keyboard.press("Tab");
+        await page.waitForFunction(()=>document.activeElement===globalThis.fixture.closedTriggerTabTarget)
+          .catch(async error=>{throw new Error("Native Tab did not reach the ordinary closed-trigger destination: "+JSON.stringify(await focusFacts()),{cause:error});});
+      };
+      await page.keyboard.press("Tab");
+      const outside=await more.evaluate(trigger=>{
+        const active=document.activeElement, exact=document.getElementById(trigger.getAttribute("aria-controls"));
+        globalThis.fixture.closedTriggerTabTarget=active;
+        return !!active&&active.isConnected&&active!==document.body&&active!==trigger&&
+          !exact?.contains(active)&&active.tabIndex>=0;
+      });
+      assert.equal(outside,true,"Escape then ordinary Tab must leave the closed trigger: "+JSON.stringify(await focusFacts()));
+      const captureTab=()=>more.evaluate(trigger=>{
+        globalThis.fixture.menuTabTrace=null;
+        document.addEventListener("keydown",function capture(event){
+          if(event.key!=="Tab")return;
+          document.removeEventListener("keydown",capture,true);
+          const exact=document.getElementById(trigger.getAttribute("aria-controls"));
+          globalThis.fixture.menuTabTrace={
+            trusted:event.isTrusted,shift:event.shiftKey,expanded:trigger.getAttribute("aria-expanded"),
+            target:event.target===trigger?"trigger":exact?.contains(event.target)?"own-menu":"outside",
+            role:event.target instanceof Element?event.target.getAttribute("role"):null,
+            focused:event.target===document.activeElement,
+          };
+        },true);
+      });
+      const readTab=()=>page.evaluate(()=>globalThis.fixture.menuTabTrace);
+      const checkTrace=async(shift,expected)=>{
+        const trace=await readTab();
+        assert.ok(trace&&trace.trusted&&trace.focused&&trace.expanded==="true"&&trace.shift===shift&&
+          expected.includes(trace.target),"Actual expanded-menu Tab target: "+JSON.stringify({trace,focus:await focusFacts()}));
+        return trace;
+      };
+      for(const shift of [false,true]){
+        await more.focus();await page.keyboard.press("ArrowDown");await menu.waitFor();
+        // Deterministic, genuinely focused item: both Tab directions must
+        // dismiss, restore the trigger and permit ordinary traversal.
+        await page.waitForFunction(id=>{
+          const el=document.getElementById(id),item=document.activeElement;
+          return !!el&&el.contains(item)&&item.getAttribute("role")==="menuitem";
+        },await more.getAttribute("aria-controls"));
+        await captureTab();await page.keyboard.press(shift?"Shift+Tab":"Tab");
+        const trace=await checkTrace(shift,["own-menu"]);
+        assert.equal(trace.role,"menuitem");
+        await menu.waitFor({state:"hidden"});await assertClosedDOM();
+        await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1")
+          .catch(async error=>{throw new Error("Menu item Tab did not restore trigger: "+JSON.stringify(await focusFacts()),{cause:error});});
+        await afterClosedTriggerTab();
+      }
+      // Reach the real asynchronous opening handoff with trusted input. Do
+      // not force focus out of an already-open, library-owned menu. The
+      // scheduler decides whether this immediate Tab lands on the expanded
+      // trigger or its own menu; verify the actual target and exact outcome.
+      await more.focus();await captureTab();
+      await page.keyboard.press("ArrowDown");await page.keyboard.press("Tab");
+      const handoff=await checkTrace(false,["trigger","own-menu"]);
+      await menu.waitFor({state:"hidden"});await assertClosedDOM();
+      if(handoff.target==="own-menu"){
+        await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1")
+          .catch(async error=>{throw new Error("Opening menu Tab did not restore trigger: "+JSON.stringify({handoff,focus:await focusFacts()}),{cause:error});});
+        await afterClosedTriggerTab();
+      }else{
+        await page.waitForFunction(()=>document.activeElement===globalThis.fixture.closedTriggerTabTarget)
+          .catch(async error=>{throw new Error("Expanded trigger Tab failed native traversal: "+JSON.stringify({handoff,focus:await focusFacts()}),{cause:error});});
+      }
+      console.log("PASS: real opening Tab handoff",width,JSON.stringify(handoff));
+      // Preserve normal pointer/touch same-trigger toggling independently
+      // of keyboard dismissal. No forced focus or click after auto-close.
+      const toggle=()=>group?more.tap():more.click();
+      await toggle();await menu.waitFor();await assertMessageMenuGeometry(page,more);
+      await toggle();await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await more.click();await menu.waitFor();await assertMessageMenuGeometry(page,more);
       await composer.click();await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
