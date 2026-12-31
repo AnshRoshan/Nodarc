@@ -15,6 +15,7 @@ import type { InstallOffers } from "./installOffers";
 import "./index.css";
 import theme from "./theme";
 import UpdateBanner from "./UpdateBanner";
+import { InstallOffersContext } from "./InstallOnDevice";
 
 export function mount(invitation: InvitationEntry, installOffers: InstallOffers) {
   createRoot(document.getElementById("root")!).render(
@@ -22,9 +23,11 @@ export function mount(invitation: InvitationEntry, installOffers: InstallOffers)
       <ColorModeScript initialColorMode={theme.config.initialColorMode} />
       <ChakraProvider theme={theme}>
         <BrowserChrome />
-        <AuthGate invitation={invitation}>
-          <UpdateBanner installOffers={installOffers} />
-        </AuthGate>
+        <InstallOffersContext.Provider value={installOffers}>
+          <AuthGate invitation={invitation}>
+            <UpdateBanner installOffers={installOffers} />
+          </AuthGate>
+        </InstallOffersContext.Provider>
       </ChakraProvider>
     </StrictMode>,
   );

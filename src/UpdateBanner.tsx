@@ -4,15 +4,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
 
 import type { InstallOffers } from "./installOffers";
-
-function isInstalled(): boolean {
-  return window.matchMedia("(display-mode: standalone)").matches ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true;
-}
-
-function hasAppleInstallMenu(): boolean {
-  return (navigator as Navigator & { standalone?: boolean }).standalone === false;
-}
+import { hasAppleInstallMenu, useInstalledAppMode } from "./InstallOnDevice";
 
 // In prompt mode this component registers the worker and offers an explicit
 // reload. Do not clear an offered update before the worker has acted.
@@ -26,13 +18,12 @@ function UpdateBanner({ installOffers }: { installOffers: InstallOffers }) {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState(false);
-  const [installed, setInstalled] = useState(isInstalled);
-  const { offer, installed: installConfirmed } = useSyncExternalStore(installOffers.subscribe, installOffers.getSnapshot);
+  const installed = useInstalledAppMode();
+  const { offer, installed: installConfirmed, promptPhase } = useSyncExternalStore(installOffers.subscribe, installOffers.getSnapshot);
   const [installDismissed, setInstallDismissed] = useState(false);
-  const [installing, setInstalling] = useState(false);
-  const [installError, setInstallError] = useState(false);
+  const installing = promptPhase === "pending";
+  const installError = promptPhase === "unavailable";
   const updatePending = useRef(false);
-  const installPending = useRef(false);
 
   useEffect(() => {
     const up = () => setOffline(false);
@@ -40,25 +31,16 @@ function UpdateBanner({ installOffers }: { installOffers: InstallOffers }) {
       setOffline(true);
       setOfflineDismissed(false);
     };
-    const media = window.matchMedia("(display-mode: standalone)");
-    const onMode = () => setInstalled(isInstalled());
     window.addEventListener("online", up);
     window.addEventListener("offline", down);
-    if (media.addEventListener) media.addEventListener("change", onMode);
-    else media.addListener(onMode);
     return () => {
       window.removeEventListener("online", up);
       window.removeEventListener("offline", down);
-      if (media.removeEventListener) media.removeEventListener("change", onMode);
-      else media.removeListener(onMode);
     };
   }, []);
 
   useEffect(() => {
-    if (offer) {
-      setInstallDismissed(false);
-      setInstallError(false);
-    }
+    if (offer) setInstallDismissed(false);
   }, [offer]);
 
   useEffect(() => {
@@ -81,25 +63,6 @@ function UpdateBanner({ installOffers }: { installOffers: InstallOffers }) {
     } finally {
       updatePending.current = false;
       setUpdating(false);
-    }
-  }
-
-  async function install() {
-    if (!offer || installPending.current || !installOffers.claim(offer)) return;
-    const current = offer;
-    installPending.current = true;
-    setInstalling(true);
-    setInstallError(false);
-    try {
-      await current.prompt();
-      await current.userChoice;
-    } catch {
-      if (installOffers.getSnapshot().offer === current) setInstallError(true);
-    } finally {
-      // Never retry the consumed native offer or retire a newer browser offer.
-      installOffers.retire(current);
-      installPending.current = false;
-      setInstalling(false);
     }
   }
 
@@ -165,7 +128,7 @@ function UpdateBanner({ installOffers }: { installOffers: InstallOffers }) {
           </Button>
         )}
         {mode === "install" && offer && (
-          <Button size="sm" minH="44px" colorScheme="brand" isLoading={installing} onClick={() => void install()}>
+          <Button size="sm" minH="44px" colorScheme="brand" isLoading={installing} onClick={() => void installOffers.promptOnce(offer)}>
             Install
           </Button>
         )}

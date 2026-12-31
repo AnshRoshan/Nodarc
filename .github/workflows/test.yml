@@ -119,3 +119,8 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
         run: node scripts/chat-conversation-search-clear-browser.mjs
+      - name: Mounted device installation recovery regression
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/device-install-browser.mjs
