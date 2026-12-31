@@ -113,3 +113,8 @@ jobs:
           node scripts/reaction-review-browser.mjs
           node scripts/chat-composer-budget-browser.mjs
           node scripts/chat-composer-emoji-browser.mjs
+      - name: Verify opt-in message-view reporting in mounted chat
+        env:
+          NODE_PATH: ${{ runner.temp }}/nodarc-mounted-chat/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nodarc-mounted-chat-browsers
+        run: node scripts/chat-viewed-receipts-browser.mjs

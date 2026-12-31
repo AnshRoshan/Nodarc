@@ -4722,7 +4722,9 @@ impl Database {
 
     /// Every table carried by a full export, in insert (dependency) order.
     /// Rows are exported as generic JSON with ids preserved so cross-table
-    /// references survive a round-trip into a fresh instance.
+    /// references survive a round-trip into a fresh instance. Optional group
+    /// message view sharing preferences and reports are deliberately excluded:
+    /// portable archives do not transfer participation tracking metadata.
     pub const MIGRATE_TABLES: &[&str] = &[
         "users",
         "org",
@@ -5068,6 +5070,9 @@ impl Database {
         // them before replacing users/orgs, even if their row IDs are reused.
         sqlx::query("DELETE FROM org_invitation").execute(&mut tx).await?;
         sqlx::query("DELETE FROM group_invitation").execute(&mut tx).await?;
+        // Restored accounts must make a new opt-in decision. Receipts are
+        // deleted via the preference foreign key and cannot travel in archives.
+        sqlx::query("DELETE FROM group_view_sharing").execute(&mut tx).await?;
         for table in Self::MIGRATE_TABLES.iter().rev() {
             sqlx::query(&format!("DELETE FROM {}", table))
                 .execute(&mut tx)

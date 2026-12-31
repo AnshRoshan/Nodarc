@@ -39,6 +39,7 @@ import {
 import {
   LuCopy,
   LuDownload,
+  LuEye,
   LuFileText,
   LuImage,
   LuMic,
@@ -98,6 +99,8 @@ import GroupPinsPanel, { GroupPinMessageItem, GroupPinsToggle } from "./GroupPin
 import DirectDmTransferControl from "./DirectDmTransferControl";
 import { resolveDirectDmPanelScope } from "./directDmPanelState";
 import { useGroupPins } from "./useGroupPins";
+import { groupViewedScope, positiveViewedId } from "./chatViewedReceipts";
+import { useViewedReceipts } from "./useViewedReceipts";
 import { CreatePollButton, PollCard } from "./GroupPoll";
 import * as api from "./api";
 import { ChatMessage, Me, Member, Presence } from "./api";
@@ -1003,6 +1006,15 @@ function ChatSession({
     tools.current?.search.clear();
     setOriginalReply(null);
     setSearchOpen(false);
+  });
+  const viewedGroupId = positiveViewedId(orgId)
+    ? groupViewedScope(targetKind, groupScope, chatGroupId) : null;
+  const viewedReceipts = useViewedReceipts({
+    scopeKey: viewedGroupId == null ? null : JSON.stringify([viewerScope, orgId, viewedGroupId, groupScope, me.email, me.role]),
+    groupId: viewedGroupId, authorized: canSend,
+    reportingSurface: !searchOpen && !directTransferOpen && !pins.state.open &&
+      !confirmClear && confirmDel == null && !recording,
+    viewerEmail: me.email, liveIncoming: liveMessages, timeline: messages, scrollRef, active,
   });
   useLayoutEffect(() => {
     const saved = anchor.current;
@@ -2149,6 +2161,8 @@ function ChatSession({
                             onClick={() => chooseReply(m.id)}>Reply</MenuItem>
                           <GroupPinMessageItem controls={pins} messageId={m.id} />
                           <CopyMenuItem text={m.body} />
+                          {mine && viewedReceipts.canQuery && <MenuItem type="button" icon={<Icon as={LuEye} />}
+                            borderRadius="md" onClick={() => viewedReceipts.requestCount(m.id)}>View reported views</MenuItem>}
                           {mine && (
                             <>
                               {!m.poll && <MenuItem
@@ -2189,6 +2203,7 @@ function ChatSession({
                   </Box>
                 );
 
+                const viewedCount = mine ? viewedReceipts.countFor(m.id) : null;
                 // Author and time sit ABOVE the bubble (channel style), not
                 // inside it — the bubble carries only the message.
                 const header = (
@@ -2369,6 +2384,11 @@ function ChatSession({
                           )}
                         </Box>
                       </Box>
+                    )}
+                    {viewedCount && (
+                      <Text role="status" fontSize="xs" color="ink.muted" textAlign="right" mt={1}>
+                        {viewedCount.label}
+                      </Text>
                     )}
                     {reactionVisible && !directTransferOpen && authorized && reactionLifetime &&
                       ((m.reactions?.length ?? 0) > 0 || (m.reaction_overflow ?? 0) > 0) && (
