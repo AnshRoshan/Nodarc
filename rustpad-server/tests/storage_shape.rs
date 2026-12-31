@@ -18,6 +18,8 @@
 //! objects and data. Migration 46 appends one default-empty column to groups;
 //! its exact DDL, column shape and empty values are checked independently,
 //! and only that suffix/column is removed from the historical projections.
+//! Migration 47 adds optional group view reports; its exact additive objects
+//! are independently pinned and the normal storage script leaves them empty.
 
 use anyhow::Result;
 use rustpad_server::{
@@ -114,6 +116,24 @@ fn pin_schema_object(kind: &str, name: &str) -> bool {
     PIN_SCHEMA.iter().any(|&(k, n)| kind == k && name == n)
 }
 
+// Migration 47 adds optional group view sharing and reports. Pin only the
+// exact new schema objects and empty-by-default data; do not re-record legacy.
+const VIEW_PARTITION: &str = "7fb3b57bc3dcf61528e15519b88a3ea1c056527876f814fb0f0b7ed63662a4f1";
+const VIEW_SCHEMA: &[(&str, &str)] = &[
+    ("table", "group_view_sharing"),
+    ("table", "group_message_view"),
+    ("index", "group_message_view_viewer"),
+    ("trigger", "group_message_view_scope"),
+    ("trigger", "group_message_view_member_left"),
+    ("trigger", "group_message_view_member_moved"),
+    ("trigger", "group_message_view_account_changed"),
+    ("trigger", "group_message_view_group_changed"),
+    ("trigger", "group_message_view_message_moved"),
+];
+fn view_schema_object(kind: &str, name: &str) -> bool {
+    VIEW_SCHEMA.iter().any(|&(k, n)| k == kind && n == name)
+}
+
 // Only the transient existing-account group invitation objects belong here;
 // keep every historical storage fingerprint independently pinned.
 const GROUP_INVITE_PARTITION: &str = "26e116859da8fdb9aee3beacc8106d972ed0ab74025ca5d468f16f129cc8cacd";
@@ -187,6 +207,7 @@ struct Fingerprints {
     invitations: String,
     replies: String,
     pins: String,
+    views: String,
     group_invites: String,
     session_digest: String,
     complete: String,
@@ -231,6 +252,7 @@ enum Projection {
     Invitations,
     Replies,
     Pins,
+    Views,
     GroupInvites,
     SessionDigest,
     Complete,
@@ -263,18 +285,21 @@ async fn fingerprint(db: &Database, projection: Projection) -> Result<String> {
         REPLY_SCHEMA.len(), "every intentional additive reply schema object must exist");
     assert_eq!(objects.iter().filter(|(kind,name,_)| pin_schema_object(kind,name)).count(),
         PIN_SCHEMA.len(), "every intentional additive pin schema object must exist");
+    assert_eq!(objects.iter().filter(|(kind,name,_)| view_schema_object(kind,name)).count(),
+        VIEW_SCHEMA.len(), "every intentional additive view-receipt schema object must exist");
     assert_eq!(objects.iter().filter(|(kind,name,_)| group_invite_object(kind,name)).count(), GROUP_INVITE_SCHEMA.len());
     assert_eq!(
         objects.iter().filter(|(kind, name, _)| session_schema_object(kind, name)).count(),
         SESSION_SCHEMA.len(), "the replacement session table and expiry index must exist",
     );
     objects.retain(|(kind,name,_)| match projection {
-        Projection::Legacy => !agent_schema_object(kind,name) && !poll_schema_object(kind,name) && !invitation_schema_object(kind,name) && !reply_schema_object(kind,name) && !pin_schema_object(kind,name) && !group_invite_object(kind,name),
-        Projection::Agent => !poll_schema_object(kind,name) && !invitation_schema_object(kind,name) && !reply_schema_object(kind,name) && !pin_schema_object(kind,name) && !group_invite_object(kind,name),
+        Projection::Legacy => !agent_schema_object(kind,name) && !poll_schema_object(kind,name) && !invitation_schema_object(kind,name) && !reply_schema_object(kind,name) && !pin_schema_object(kind,name) && !group_invite_object(kind,name) && !view_schema_object(kind,name),
+        Projection::Agent => !poll_schema_object(kind,name) && !invitation_schema_object(kind,name) && !reply_schema_object(kind,name) && !pin_schema_object(kind,name) && !group_invite_object(kind,name) && !view_schema_object(kind,name),
         Projection::Polls => poll_schema_object(kind,name),
         Projection::Invitations => invitation_schema_object(kind,name),
         Projection::Replies => reply_schema_object(kind,name),
         Projection::Pins => pin_schema_object(kind,name),
+        Projection::Views => view_schema_object(kind,name),
         Projection::GroupInvites => group_invite_object(kind,name),
         Projection::SessionDigest => session_schema_object(kind,name),
         Projection::Complete => true,
@@ -365,6 +390,9 @@ async fn laid_out(with_registry: bool) -> Result<Fingerprints> {
         assert_eq!(db.table_rows(table).await?,0,"ordinary messages never create reply relationships");
     }
     assert_eq!(db.table_rows("group_message_pin").await?, 0, "ordinary storage never pins a message");
+    for table in ["group_view_sharing", "group_message_view"] {
+        assert_eq!(db.table_rows(table).await?, 0, "ordinary storage never opts in to or creates view reports");
+    }
     assert_eq!(db.table_rows("group_invitation").await?, 0, "ordinary actions do not invite accounts");
     assert_eq!(db.table_rows("session").await?, 0, "ordinary storage must not create sessions");
     // Check the one purpose column independently before reconstructing older
@@ -386,6 +414,7 @@ async fn laid_out(with_registry: bool) -> Result<Fingerprints> {
         invitations: fingerprint(&db, Projection::Invitations).await?,
         replies: fingerprint(&db, Projection::Replies).await?,
         pins: fingerprint(&db, Projection::Pins).await?,
+        views: fingerprint(&db, Projection::Views).await?,
         group_invites: fingerprint(&db, Projection::GroupInvites).await?,
         session_digest: fingerprint(&db, Projection::SessionDigest).await?,
         complete: fingerprint(&db, Projection::Complete).await?,
@@ -454,6 +483,7 @@ async fn a_single_mode_install_stores_what_it_always_stored() -> Result<()> {
     assert_eq!(once.polls, POLL_PARTITION, "the additive poll schema differs from its measured empty-by-default partition");
     assert_eq!(once.invitations, INVITATION_PARTITION, "the additive invitation schema differs from its measured empty-by-default partition");
     assert_eq!(once.pins, PIN_PARTITION, "the pin schema differs from its measured partition");
+    assert_eq!(once.views, VIEW_PARTITION, "the view receipt schema differs from its measured empty-by-default partition");
     assert_eq!(once.replies, REPLY_PARTITION, "the additive reply schema differs from its measured empty-by-default partition");
     assert_eq!(laid_out(false).await?, once, "the fingerprints are not stable run to run");
     Ok(())
