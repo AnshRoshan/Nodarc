@@ -15,6 +15,7 @@ mod dm_transfer;
 mod file_links;
 mod group_audience;
 mod group_pins;
+mod group_views;
 mod group_purpose;
 mod polls;
 mod chat_attachments;
@@ -496,6 +497,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
     let file_link_routes = file_links::routes(db.clone());
     let audience_routes = group_audience::routes(db.clone());
     let pin_routes = group_pins::routes(db.clone());
+    let view_routes = group_views::routes(db.clone());
     let purpose_routes = group_purpose::routes(db.clone());
     let reaction_page_routes = reaction_pages::routes(db.clone());
     let workspace_ownership_routes = workspace_ownership::routes(db.clone());
@@ -998,7 +1000,7 @@ pub(crate) fn routes(db: Database, live: LiveDocs, boards: LiveBoards, databases
         .or(attachment_routes)
         .boxed();
 
-    workspace_routes.or(chat_routes).or(agent_routes).or(poll_routes).or(history_routes).or(transfer_routes).or(search_routes).or(file_link_routes).or(workspace_ownership_routes).or(reply_routes).or(audience_routes).or(pin_routes).or(purpose_routes)
+    workspace_routes.or(chat_routes).or(agent_routes).or(poll_routes).or(history_routes).or(transfer_routes).or(search_routes).or(file_link_routes).or(workspace_ownership_routes).or(reply_routes).or(audience_routes).or(pin_routes).or(purpose_routes).or(view_routes)
 }
 
 async fn get_org(user: User, db: Database, q: OrgQuery) -> Result<impl Reply, Rejection> {

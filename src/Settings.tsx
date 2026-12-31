@@ -62,6 +62,7 @@ import useLocalStorageState from "use-local-storage-state";
 
 import PasswordResetDialog from "./PasswordResetDialog";
 import DesktopNotificationPreference from "./DesktopNotificationPreference";
+import ViewedReceiptPreference from "./ViewedReceiptPreference";
 import { AccountInvitationsPanel } from "./AccountInvitationsPanel";
 import AccountRoleDialog from "./AccountRoleDialog";
 import AccountDirectoryFilters from "./AccountDirectoryFilters";
@@ -475,6 +476,7 @@ function ProfilePanel({
           </FormControl>
         </Box>
       </Card>
+      {me && <Card><ViewedReceiptPreference key={JSON.stringify([me.email,me.role])} /></Card>}
     </>
   );
 }
