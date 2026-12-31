@@ -81,6 +81,20 @@ try {
         more=row.getByRole("button",{name:"Message actions for message 1",exact:true}),
         menu=page.getByRole("menu"),
         edit=menu.getByRole("menuitem",{name:"Edit message",exact:true}),save=page.getByRole("button",{name:"Save edit",exact:true});
+      // Check the actual controlled DOM node, not only getByRole: aria-hidden
+      // or opacity:0 alone must not make an invisible menu seem dismissed.
+      async function assertClosedDOM(){
+        const id=await more.getAttribute("aria-controls");
+        assert.ok(id);
+        await page.waitForFunction(menuId=>{
+          const trigger=document.querySelector('[data-chat-row="1"] button[aria-label="Message actions for message 1"]');
+          const exact=document.getElementById(menuId);
+          return trigger?.getAttribute("aria-expanded")==="false"&&!!exact&&
+            exact.getAttribute("aria-hidden")==="true"&&getComputedStyle(exact).display==="none"&&
+            exact.getClientRects().length===0&&!exact.contains(document.activeElement)&&
+            Array.from(exact.querySelectorAll("button,[tabindex]")).every(el=>el.getClientRects().length===0);
+        },id);
+      }
       await row.waitFor();
       // No persistent Reply/Pin/Edit/Delete controls. Keyboard opening and
       // Escape must not send, edit or delete anything.
@@ -108,13 +122,13 @@ try {
         assert.ok(reactionBounds.width>=32&&reactionBounds.width<=36&&reactionBounds.height>=32&&reactionBounds.height<=36);
         assert.ok(editBounds.height>=32&&editBounds.height<=36);
       }
-      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1");
       await more.press("ArrowDown");await menu.waitFor();
       // Visible isn't necessarily keyboard-focused: Chakra enters its menu
       // after opening. Test Tab from a genuinely focused menu first.
       await page.waitForFunction(()=>!!document.activeElement?.closest('[role="menu"]'));
-      await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});
+      await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>!document.activeElement?.closest('[role="menu"]'));
       // Tab can also reach the still-focused trigger during that handoff.
       // Deliberately focus it while expanded and verify native traversal.
@@ -125,10 +139,10 @@ try {
       });
       await more.focus();
       assert.equal(await more.evaluate(el=>document.activeElement===el),true);
-      await more.press("Tab");await menu.waitFor({state:"hidden"});
+      await more.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
         !document.activeElement?.closest('[role="menu"]'));
-      await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});
+      await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
       await composer.fill("Ordinary separate draft");await more.click();await edit.click();await save.waitFor();
       await page.waitForFunction(()=>document.activeElement===document.querySelector("textarea"));
@@ -169,7 +183,7 @@ try {
       assert.equal(await row.count(),1);
       await more.click();
       assert.equal(await menu.getByRole("menuitem",{name:"Delete message",exact:true}).isDisabled(),true);
-      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.deletes),1);
       await review.click();await page.getByText("Could not review the message deletion.",{exact:false}).waitFor();
       assert.equal(await row.count(),1);

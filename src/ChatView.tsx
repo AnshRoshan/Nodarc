@@ -274,7 +274,14 @@ function MessageMenuList({ open, dismiss, ...props }: MenuListProps & {
     if (!open || !menu.current) return;
     return bindMessageMenuTabDismiss(menu.current, dismiss);
   }, [open, dismiss]);
-  return <MenuList {...props} ref={menu} />;
+  // Motion's child can retain explicit visibility:visible and opacity:0
+  // after the positioning wrapper becomes hidden. A closed menu must
+  // disappear from layout, hit testing, keyboard and accessibility even
+  // if that animation never finishes. Keep the component mounted so
+  // Chakra's normal focus restoration and pending copy state survive.
+  return <MenuList {...props} ref={menu}
+    style={open ? props.style : { ...props.style, display: "none" }}
+    aria-hidden={open ? props["aria-hidden"] : true} />;
 }
 
 // A real menu registers each emoji with Chakra's arrow-key navigation.
