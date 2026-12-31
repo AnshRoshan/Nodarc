@@ -105,7 +105,20 @@ try{
         assert.ok(target&&target.height>=44);
         if(width===390){
           const box=await dialog.boundingBox();
-          assert.ok(box&&box.width>=388&&box.height>=798);
+          const geometry=await dialog.evaluate(el=>{
+            const info=node=>{
+              const r=node.getBoundingClientRect(),css=getComputedStyle(node);
+              return {x:r.x,y:r.y,width:r.width,height:r.height,
+                marginLeft:css.marginLeft,marginRight:css.marginRight,marginTop:css.marginTop,marginBottom:css.marginBottom,
+                cssWidth:css.width,cssHeight:css.height,minHeight:css.minHeight,maxHeight:css.maxHeight,maxWidth:css.maxWidth,
+                transform:css.transform,display:css.display};
+            };
+            return {dialog:info(el),container:el.parentElement?info(el.parentElement):null,
+              viewport:{width:innerWidth,height:innerHeight,visualWidth:visualViewport?.width,visualHeight:visualViewport?.height}};
+          });
+          assert.ok(box&&box.width>=388&&box.height>=798,"Mobile image preview must fill the viewport: "+JSON.stringify(geometry));
+          assert.ok(box.x>=-1&&box.x<=1&&box.y>=-1&&box.y<=1&&box.x+box.width<=391&&box.y+box.height<=801,
+            "Mobile image preview must meet the viewport edges: "+JSON.stringify(geometry));
         }
         assert.equal(reads.length,baselineReads);
         assert.equal(context.pages().length,1);

@@ -42,7 +42,9 @@ export default function ChatImagePreviewDialog({ reference, source, onClose }: {
     <Modal isOpen onClose={onClose} initialFocusRef={back} returnFocusOnClose={false}
       size={{base:"full", md:"xl"}} motionPreset="none" isCentered scrollBehavior="inside">
       <ModalOverlay />
-      <ModalContent minH={{base:"100dvh",md:"auto"}} maxH={{base:"100dvh",md:"90dvh"}}>
+      {/* Theme dialogs have horizontal margins even at Chakra's full size.
+          Remove only the compact preview's margins for true full-bleed. */}
+      <ModalContent mx={{base:0,md:4}} minH={{base:"100dvh",md:"auto"}} maxH={{base:"100dvh",md:"90dvh"}}>
         <ModalHeader px={3} py={2}>
           <Flex align="center" gap={3}>
             <Button ref={back} type="button" variant="ghost" minH="44px" flexShrink={0}
