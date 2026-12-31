@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readLoadedChatFiles, loadedChatFileRow } from "../src/chatLoadedFileIndex.ts";
+import { readLoadedChatFiles, loadedChatFileRow, filterLoadedChatFiles } from "../src/chatLoadedFileIndex.ts";
 
 const file = (locator, kind, text, name) => ({dataset:{chatFileLocator:locator,chatFileKind:kind,chatFileName:name}, textContent:text});
 const row = (message, nodes) => ({
@@ -33,4 +33,31 @@ test("jump rechecks origin row and locator, rejecting removed/edited or unloaded
   assert.equal(loadedChatFileRow(origin,selected),null);
   rows.length=0;
   assert.equal(loadedChatFileRow(origin,selected),null);
+});
+
+test("category counts describe every loaded occurrence, including voice notes and duplicate references in distinct messages", () => {
+  const files = readLoadedChatFiles(pane([
+    row(1,[file("/api/chat-image/4","file","report")]),
+    row(2,[file("/api/chat-image/9","image","photo"),file("/api/chat-image/4","file","report again")]),
+    row(3,[file("/api/chat-image/8?name=note.ogg","voice","voice")])
+  ]));
+  const all = filterLoadedChatFiles(files,"all");
+  assert.deepEqual(all.counts,{all:4,images:1,files:3});
+  assert.deepEqual(all.matches.map(f=>f.message),[3,2,2,1]);
+  assert.deepEqual(filterLoadedChatFiles(files,"images").matches.map(f=>f.name),["photo"]);
+  assert.deepEqual(filterLoadedChatFiles(files,"files").matches.map(f=>f.name),["voice","report again","report"]);
+  assert.deepEqual(filterLoadedChatFiles(files.filter(f=>f.kind!=="image"),"images"),{
+    counts:{all:3,images:0,files:3},matches:[]
+  });
+  assert.deepEqual(filterLoadedChatFiles([],"all"),{counts:{all:0,images:0,files:0},matches:[]});
+});
+
+test("filter before pagination so older matching items are not hidden behind unrelated recent items", () => {
+  const rows = [row(1,[file("/api/chat-image/41","image","old photo")])];
+  for (let n=2; n<=31; n++) rows.push(row(n,[file(`/api/chat-image/${n}`,"file",`file ${n}`)]));
+  const files = readLoadedChatFiles(pane(rows));
+  const view = filterLoadedChatFiles(files,"images");
+  assert.deepEqual(view.counts,{all:31,images:1,files:30});
+  assert.deepEqual(view.matches.map(f=>f.name),["old photo"]);
+  assert.equal(filterLoadedChatFiles(files,"files").matches[0].message,31);
 });
