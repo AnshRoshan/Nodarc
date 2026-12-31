@@ -55,8 +55,6 @@ import {
 } from "react-icons/lu";
 import {
   VscArrowDown,
-  VscBell,
-  VscBellSlash,
   VscCheck,
   VscClearAll,
   VscClose,
@@ -78,6 +76,8 @@ import { measureMessageMenuRoom, MESSAGE_MENU_INSET, type MessageMenuRoom } from
 import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
+import ConversationAlertControl from "./ConversationAlertControl";
+import type { ConversationAlertMode } from "./conversationAlertMutes";
 import LoadedConversationFiles from "./LoadedConversationFiles";
 import LoadedConversationReplies from "./LoadedConversationReplies";
 import { loadedReplyTargetRow } from "./chatLoadedReplyIndex";
@@ -728,7 +728,7 @@ type Props = {
   // chat pane stay in sync (wallpaper / font size / enter-to-send).
   prefs: ChatPrefs;
   onPrefsChange: (p: ChatPrefs) => void;
-  alertMute?: { muted: boolean; toggle: () => void };
+  alertMode?: { mode: ConversationAlertMode; setMode: (mode: ConversationAlertMode) => void };
 };
 
 function CopyMenuItem({ text }: { text: string }) {
@@ -807,7 +807,7 @@ function ChatSession({
   canClearGroup,
   prefs,
   onPrefsChange: setPrefs,
-  alertMute,
+  alertMode,
 }: Props & { onDenied: () => void }) {
   const toast = useToast();
   const fontSize = FONT_SIZES[prefs.fontSize];
@@ -2014,18 +2014,13 @@ function ChatSession({
               setOriginalReply(null);
               setSearchOpen(true);
             }} />
-          {alertMute && <Tooltip
-            label={alertMute.muted
-              ? "Unmute alerts for this visit"
-              : "Mute pop-ups, sound and desktop alerts until you leave this organization or reload. Unread counts stay."}
-            maxW="240px">
-            <IconButton aria-label="Mute alerts for this visit" aria-pressed={alertMute.muted}
-              icon={alertMute.muted ? <VscBellSlash /> : <VscBell />}
-              size="sm" variant="ghost" color="ink.muted" isDisabled={!canSend}
-              onClick={() => {
-                if (active.current && canSend) alertMute.toggle();
-              }} />
-          </Tooltip>}
+          {alertMode && <ConversationAlertControl
+            mode={alertMode.mode}
+            disabled={!canSend}
+            onChange={(mode) => {
+              if (active.current && canSend) alertMode.setMode(mode);
+            }}
+          />}
           {/* Always reserve the slot so showing/hiding it never reflows the header. */}
           <Tooltip
             label={target.kind === "group" ? "Clear chat" : "Clear conversation"}
