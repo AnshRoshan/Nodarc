@@ -118,6 +118,23 @@ try{
       await page.waitForFunction(()=>Array.from(document.querySelectorAll("[style]")).some(el=>el.style.backgroundImage.includes("/api/chat-image/13")));
       await send.click();await row(7).waitFor();
       await row(7).getByRole("img",{name:imageName,exact:true}).waitFor();
+      // The search disclosure indexes only this rendered conversation. Opening
+      // it must not fetch attachments, visit links, or navigate away from chat.
+      await page.getByRole("button",{name:"Search this conversation"}).click();
+      const dialog=page.getByRole("dialog");
+      const beforeReads=reads.length;
+      await dialog.getByRole("button",{name:"Files in loaded messages"}).click();
+      const items=dialog.getByRole("list",{name:"Conversation attachments"});
+      assert.equal(await items.getByRole("button").count(),4);
+      for(const [id,name] of [[4,"Report"],[5,fileName],[6,mixed],[7,imageName]]){
+        await items.getByRole("button",{name:`Show ${name} in message ${id}`,exact:true}).waitFor();
+      }
+      assert.equal(await items.getByText(/guide|Ordinary similar path/i).count(),0);
+      assert.equal(reads.length,beforeReads);
+      await items.getByRole("button",{name:`Show ${mixed} in message 6`,exact:true}).click();
+      await dialog.waitFor({state:"hidden"});
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("data-chat-row")==="6");
+      assert.equal(page.url(),url);
       assert.equal(uploads.length,3);
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
     } finally {await context.close();}

@@ -1,10 +1,11 @@
 import { Box, Button, Flex, FormControl, FormLabel, Input, Modal, ModalBody,
   ModalCloseButton, ModalContent, ModalHeader, ModalOverlay, Text } from "@chakra-ui/react";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import type { SearchContextView } from "./chatSearchContext";
 import type { ChatSearchView } from "./chatSearchController";
 
 type Props = {
+  children?: ReactNode;
   view: ChatSearchView | null;
   context: SearchContextView | null;
   openContext: (id: number) => void;
@@ -16,7 +17,7 @@ type Props = {
 
 // Excerpts are plain text snapshots, not messages or Markdown. Never insert a
 // result in the live timeline or change read markers to its ID.
-export default function ConversationSearch({ view, context, openContext, closeContext, submit, older, close }: Props) {
+export default function ConversationSearch({ children, view, context, openContext, closeContext, submit, older, close }: Props) {
   const [term, setTerm] = useState("");
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -36,6 +37,7 @@ export default function ConversationSearch({ view, context, openContext, closeCo
               </Flex>
             </FormControl>
           </Box>
+          {children}
           <Text role="status" mt={3} fontSize="sm" color="ink.muted">
             {view?.status === "loading" ? "Searching…" : view?.message ??
               (view?.status === "ready" ? `${view.results.length} matches in the messages searched.` : "")}

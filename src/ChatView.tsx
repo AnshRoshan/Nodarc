@@ -71,6 +71,8 @@ import { createChatCopyAction, type ChatCopyPhase } from "./chatCopyAction";
 import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAnchor";
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
+import LoadedConversationFiles from "./LoadedConversationFiles";
+import { loadedChatFileRow } from "./chatLoadedFileIndex";
 import ConversationSearch from "./ConversationSearch";
 import ReplyOriginalDialog, { type ReplyOriginalReference } from "./ReplyOriginalDialog";
 import ReactionOverflow from "./ReactionOverflow";
@@ -483,6 +485,8 @@ const markdownComponents: Components = {
       return (
         <Box
           as="audio"
+          data-chat-file-locator={isChatAttachmentLocator(href) ? href : undefined}
+          data-chat-file-kind="voice"
           controls
           preload="metadata"
           src={href}
@@ -498,6 +502,8 @@ const markdownComponents: Components = {
       return (
         <Box
           as="button"
+          data-chat-file-locator={href}
+          data-chat-file-kind="file"
           cursor="pointer"
           onClick={() => {
             void api.downloadChatAttachment(
@@ -624,9 +630,12 @@ function MediaImage({
   compact?: boolean;
 }) {
   const [state, setState] = useState<"loading" | "ok" | "error">("loading");
+  const marker = compact && isChatAttachmentLocator(src) ? {
+    "data-chat-file-locator": src, "data-chat-file-kind": "image", "data-chat-file-name": name,
+  } : {};
   if (state === "error") {
     return (
-      <Flex
+      <Flex {...marker}
         direction="column"
         align="center"
         justify="center"
@@ -647,7 +656,7 @@ function MediaImage({
     );
   }
   return (
-    <Box position="relative">
+    <Box position="relative" {...marker}>
       <Box
         as="img"
         src={src}
@@ -2031,7 +2040,22 @@ function ChatSession({
           closeContext={() => { tools.current?.searchContext.clear(); }}
           submit={term => { void tools.current?.search.submit(term); }}
           older={() => { void tools.current?.search.continueOlder(); }}
-          close={() => { tools.current?.search.clear(); setSearchOpen(false); }} />)}
+          close={() => { tools.current?.search.clear(); setSearchOpen(false); }}>
+          {authorized && reactionVisible && !directTransferOpen && <LoadedConversationFiles
+            timeline={scrollRef} messages={messages} jump={file => {
+              const timeline = scrollRef.current;
+              if (!active.current || document.hidden || !timeline || !loadedChatFileRow(timeline, file)) return false;
+              tools.current?.search.clear();
+              setSearchOpen(false);
+              requestAnimationFrame(() => {
+                if (!active.current || document.hidden || scrollRef.current !== timeline) return;
+                const row = loadedChatFileRow(timeline, file);
+                row?.focus({ preventScroll: true });
+                row?.scrollIntoView({ block: "center" });
+              });
+              return true;
+            }} />}
+        </ConversationSearch>)}
       <Flex flex={1} minH={0} position="relative">
         <Box
           ref={scrollRef as never}
@@ -2163,7 +2187,8 @@ function ChatSession({
                 );
 
                 const bubble = (
-                  <Box maxW={{ base: "82%", md: "68%" }} minW={0}>
+                  <Box maxW={{ base: "82%", md: "68%" }} minW={0}
+                    data-chat-file-locator={att?.url} data-chat-file-kind={att?.kind} data-chat-file-name={att?.name}>
                     {header}
                     {att && att.kind === "image" ? (
                       <Box
