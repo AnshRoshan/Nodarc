@@ -1,21 +1,99 @@
 # Nodarc
 
-**Your people. Your space. Your server.**
+<p align="center">
+  <img src="docs/brand/nodarc-readme.svg" width="100%" alt="Nodarc: your people, your space, your server. A fictional illustrated collaboration workspace with chat and shared files.">
+</p>
 
-[Run it locally](#run-it-self-hosted) · [Install on your device](docs/installable-web.md) · [Deployment guide](DEPLOY.md) ·
-[Security](SECURITY.md) · [Contribute](CONTRIBUTING.md)
+<p align="center"><strong>Open-source, self-hosted collaboration for teams.</strong><br>Chat, shared files, whiteboards, spreadsheets and collaborative editing, in one workspace you run.</p>
 
-Nodarc brings group chat, direct messages, shared files, whiteboards,
-spreadsheets and real-time collaborative editing into an authenticated,
-self-hosted workspace. It builds on
-[Rustpad](https://github.com/ekzhang/rustpad)'s operational transformation (OT)
-engine, adding organizations, workspaces and scoped collaboration tools.
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/AnshRoshan/Nodarc/pkgs/container/nodarc"><strong>Docker package</strong></a> &nbsp; · &nbsp;
+  <a href="DEPLOY.md"><strong>Deployment</strong></a> &nbsp; · &nbsp;
+  <a href="https://anshroshan.github.io/Nodarc/"><strong>Static showcase</strong></a> &nbsp; · &nbsp;
+  <a href="SECURITY.md">Security</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/AnshRoshan/Nodarc/releases/tag/v0.1.0-preview.1">0.1.0 Preview 1</a> &nbsp; · &nbsp;
+  <a href="https://github.com/AnshRoshan/Nodarc/actions/workflows/ci.yml">Image builds</a> &nbsp; · &nbsp;
+  <a href="https://github.com/AnshRoshan/Nodarc/pkgs/container/nodarc">Linux/amd64</a> &nbsp; · &nbsp;
+  <a href="LICENSE">MIT license</a>
+</p>
+
+Built on [Rustpad](https://github.com/ekzhang/rustpad)'s operational transformation (OT) engine, Nodarc adds organizations, group chat, direct messages and scoped collaboration tools to an authenticated self-hosted workspace. No public sign-up or external account required. The server is trusted infrastructure, **not an end-to-end encrypted service**. Read the [security boundary](#security-boundary) before deploying.
+
+## Quick start
+
+The [Nodarc Docker package](https://github.com/AnshRoshan/Nodarc/pkgs/container/nodarc)
+is public on GitHub Container Registry (GHCR); the first verified [preview release](https://github.com/AnshRoshan/Nodarc/releases/tag/v0.1.0-preview.1) (December 31, 2026) is
+available without registry sign-in. Choose the pinned digest in the successful
+[release workflow](https://github.com/AnshRoshan/Nodarc/actions/runs/52924791242).
+The [independent anonymous-pull smoke test](https://github.com/AnshRoshan/Nodarc/actions/runs/52941142576)
+also passed. Future approved releases are linked from [build-image](https://github.com/AnshRoshan/Nodarc/actions/workflows/ci.yml).
+
+> [!IMPORTANT]
+> This fresh-install example requires a Linux/amd64 Docker host, Docker Engine
+> server **28 or newer**, default bridge networking, and Bash (on Windows, use
+> Docker-integrated WSL 2). It binds only to localhost. For team access or an
+> internet-facing server, use the [HTTPS deployment guide](DEPLOY.md). For upgrades,
+> keep the existing volume, mounts, configuration and data key; rehearse backups first.
+
+```bash
+docker version --format '{{.Server.Version}}'
+unset IMAGE_TO_RUN
+export NODARC_IMAGE=ghcr.io/anshroshan/nodarc@sha256:435cc8aebbfd5ae11701211f53568666f17506faa93d7005b8fab944a249ac84
+
+docker pull --platform linux/amd64 "$NODARC_IMAGE" &&
+  IMAGE_TO_RUN=$(docker image inspect --format '{{.Id}}' "$NODARC_IMAGE")
+```
+
+Continue only after the pull succeeds. Choose a unique initial owner password
+(12 characters minimum, at most 72 UTF-8 bytes); enter it without saving it in
+shell history. Use a new volume for a fresh install.
+
+```bash
+read -rsp 'First owner password: ' ADMIN_PASSWORD; echo
+export ADMIN_PASSWORD
+: "${ADMIN_PASSWORD:?export the first owner password before starting}" &&
+docker run -d --name nodarc --pull=never --restart unless-stopped \
+  -p 127.0.0.1:3030:3030 -v nodarc-data:/data \
+  -e ADMIN_PASSWORD "${IMAGE_TO_RUN:?select an image first}"
+```
+
+Open [localhost:3030](http://localhost:3030) and sign in as the initial owner
+`admin`. Enable 2FA, create an organization, invite members and protect your
+data key and backups using the [first team setup](#first-team-setup). Docker
+administrators can inspect the container environment; after first login the
+bootstrap variable can be removed by recreating the container with the same
+data volume. See [Configure](#configure).
+
+### Find the right guide
+
+| I want to… | Start here |
+| --- | --- |
+| Install locally or build from source | [Self-hosted install](#run-it-self-hosted) |
+| Run on my own domain with HTTPS | [Deployment guide](DEPLOY.md) |
+| Install the web app on my device | [Installable web app](docs/installable-web.md) |
+| Upgrade, back up or restore an existing instance | [Upgrade](DEPLOY.md#updating) · [Backups](DEPLOY.md#5-backups-and-in-app-maintenance) |
+| Understand the security model | [Security boundary](#security-boundary) · [Security reporting](SECURITY.md) |
+| Work on Nodarc | [Developer setup](#build-without-docker) · [Contribute](CONTRIBUTING.md) |
+
+## One workspace, many ways to work
+
+- **Converse:** group chat, direct messages, replies and searchable conversations.
+- **Create:** multi-user document editing, whiteboards and spreadsheets.
+- **Organize:** shared workspaces, scoped membership, file management and exports.
+- **Operate:** self-hosted SQLite storage, controlled accounts and Docker deployment.
 
 ## Local showcase and demo
 
-You can [build and preview the static showcase](docs/site/README.md) to try a
-fictional team workspace without an account or a server. For real sign-in,
-team data and collaboration, [run the authenticated app](#run-it-self-hosted).
+Open the [static product showcase](https://anshroshan.github.io/Nodarc/) or
+[try the interactive fictional demo](https://anshroshan.github.io/Nodarc/demo.html).
+The demo runs in your open browser tab with sample data, without an account,
+backend connection or live teammate synchronization. Changes disappear on reset
+or reload. [Build and preview the showcase locally](docs/site/README.md) if preferred.
+For real sign-in, team data and collaboration, [run the authenticated app](#run-it-self-hosted).
 
 Nodarc builds on Rustpad and the Cortex codebase. See the
 [license](LICENSE) and [source provenance](PROVENANCE.md).
@@ -128,9 +206,9 @@ Nodarc runs on your own Linux/amd64 Docker host: one container, one data
 volume, no external account or database to provision. Start on localhost
 first. Choose **one** image source below; both use the same run command.
 
-**Published image (when available; no checkout or build).** In the source repository,
-open **Actions → build-image** and select a **manually published release** for the
-revision you want. Ordinary green builds validate the image but do not
+**Published image (no checkout or build).** Visit the [public GHCR package](https://github.com/AnshRoshan/Nodarc/pkgs/container/nodarc)
+and choose a **manually published release** in [Actions → build-image](https://github.com/AnshRoshan/Nodarc/actions/workflows/ci.yml)
+for the revision you want. The [quick start](#quick-start) includes a pinned, verified release. Ordinary green builds validate the image but do not
 publish it. First-time package preparation is not a public release either
 (see the [publisher guide](DEPLOY.md#validate-or-publish-a-container-image)).
 Use this route only if the release summary reports a publicly readable image. Copy the full

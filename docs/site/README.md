@@ -1,6 +1,6 @@
 # Nodarc public showcase and interactive demo (source only)
 
-This independent, static introduction to Nodarc describes the self-hosted app.
+This repository folder contains the source for an independent, static introduction to the self-hosted app. The [published showcase](https://anshroshan.github.io/Nodarc/) and [fictional interactive demo](https://anshroshan.github.io/Nodarc/demo.html) are available on GitHub Pages; neither is an authenticated Nodarc instance.
 It contains no sign-up form, login, user accounts, API calls, analytics, remote
 fonts or runtime dependencies. The small illustrations of editing, chat and
 files use fictional content. The landing requests no JavaScript or 3D assets.
