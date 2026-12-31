@@ -61,3 +61,31 @@ test("filter before pagination so older matching items are not hidden behind unr
   assert.deepEqual(view.matches.map(f=>f.name),["old photo"]);
   assert.equal(filterLoadedChatFiles(files,"files").matches[0].message,31);
 });
+
+test("name filter is literal, case insensitive, canonically equivalent and composes with type without changing loaded counts", () => {
+  const files = readLoadedChatFiles(pane([
+    row(1,[file("/api/chat-image/10","file","Résumé [Q1] (draft).txt")]),
+    row(2,[file("/api/chat-image/11?name=secret-locator.txt","voice","Voice note")]),
+    row(3,[file("/api/chat-image/12","image","Résumé [Q1] photo")]),
+    row(4,[file("/api/chat-image/13","file","Another [Q1] report")])
+  ]));
+  const match = filterLoadedChatFiles(files,"all"," re\u0301sume\u0301 [q1] ");
+  assert.deepEqual(match.counts,{all:4,images:1,files:3});
+  assert.deepEqual(match.matches.map(f=>f.message),[3,1]);
+  assert.deepEqual(filterLoadedChatFiles(files,"files","RÉSUMÉ [Q1]").matches.map(f=>f.message),[1]);
+  assert.deepEqual(filterLoadedChatFiles(files,"all","[Q1]").matches.map(f=>f.message),[4,3,1]);
+  assert.deepEqual(filterLoadedChatFiles(files,"all",".*").matches,[],"Punctuation never becomes a regex");
+  assert.deepEqual(filterLoadedChatFiles(files,"all","secret-locator").matches,[],"Only the displayed name is searched");
+  assert.deepEqual(filterLoadedChatFiles(files,"all","   ").matches,files);
+  assert.deepEqual(filterLoadedChatFiles(files,"images","Another").matches,[]);
+});
+
+test("filename filtering searches the full loaded projection before pagination, leaving original names and order untouched", () => {
+  const rows=[row(1,[file("/api/chat-image/200","file","older report.pdf")])];
+  for(let i=2;i<=45;i++) rows.push(row(i,[file("/api/chat-image/"+i,"file","new file "+i)]));
+  const files=readLoadedChatFiles(pane(rows)),before=files.map(f=>f.name);
+  const result=filterLoadedChatFiles(files,"files","report");
+  assert.deepEqual(result.matches.map(f=>f.message),[1]);
+  assert.equal(result.counts.all,45);
+  assert.deepEqual(files.map(f=>f.name),before);
+});

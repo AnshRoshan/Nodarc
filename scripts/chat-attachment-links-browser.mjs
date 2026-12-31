@@ -6,7 +6,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const require=createRequire(import.meta.url);
 const {build}=require("esbuild");
-const {chromium}=(()=>{try{return require("playwright")}catch{return require("playwright-core")}})();
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const bundle=await build({
   absWorkingDir:root,bundle:true,write:false,jsx:"automatic",target:"es2022",
@@ -46,6 +45,10 @@ const bundle=await build({
     `}));
   }}],
 });
+if(process.argv.includes("--bundle-only")){
+  console.log("PASS: bundled actual loaded-attachment name-filter fixture");
+}else{
+const {chromium}=(()=>{try{return require("playwright")}catch{return require("playwright-core")}})();
 const browser=await chromium.launch({headless:true,...(process.env.CORTEX_TEST_CHROMIUM
   ? {executablePath:process.env.CORTEX_TEST_CHROMIUM}:{})});
 try{
@@ -147,6 +150,34 @@ try{
       const filter=dialog.getByRole("combobox",{name:"Attachment type"});
       assert.equal(await filter.inputValue(),"all");
       assert.deepEqual(await filter.locator("option").allTextContents(),["All (4)","Images (1)","Files and audio (3)"]);
+      const byName=dialog.getByRole("textbox",{name:"Filter loaded attachments by name",exact:true});
+      const clearName=dialog.getByRole("button",{name:"Clear attachment name filter",exact:true});
+      await byName.fill("RE\u0301SUME\u0301 [q1]");
+      await dialog.getByText("Showing 1 of 1 matching attachments in loaded messages.",{exact:true}).waitFor();
+      assert.equal(await items.getByRole("button").count(),1);
+      await items.getByRole("button",{name:`Show ${fileName} in message 5`,exact:true}).waitFor();
+      assert.deepEqual(await filter.locator("option").allTextContents(),["All (4)","Images (1)","Files and audio (3)"]);
+      await filter.selectOption("images");
+      await dialog.getByText("No attachment names match in the loaded messages.",{exact:true}).waitFor();
+      assert.equal(await items.count(),0,"An incompatible name/category must not reveal other rows");
+      const clearBox=await clearName.boundingBox(),fieldBox=await byName.boundingBox(),dialogBox=await dialog.boundingBox();
+      assert.ok(clearBox&&fieldBox&&dialogBox&&clearBox.x+clearBox.width<=dialogBox.x+dialogBox.width+1&&fieldBox.width>40,
+        "Filter and clear fit the conversation dialog");
+      assert.ok(width<500?clearBox.width>=44&&clearBox.height>=44:clearBox.width>=36&&clearBox.height>=36);
+      await byName.focus();await byName.press("Tab");
+      assert.ok(await clearName.evaluate(el=>document.activeElement===el));
+      await clearName.press("Enter");
+      assert.equal(await byName.inputValue(),"");
+      assert.ok(await byName.evaluate(el=>document.activeElement===el),"Explicit clear restores name filter focus");
+      await items.getByRole("button",{name:`Show ${imageName} in message 7`,exact:true}).waitFor();
+      await filter.selectOption("all");
+      await byName.fill("*β*");
+      await items.getByRole("button",{name:`Show ${mixed} in message 6`,exact:true}).waitFor();
+      assert.equal(await items.getByRole("button").count(),1,"Punctuation is literal");
+      await byName.press("Escape");
+      assert.equal(await byName.inputValue(),"");
+      assert.ok(await dialog.isVisible(),"Escape clears a nonempty name filter without closing the search dialog");
+      await dialog.getByText("Showing 4 of 4 matching attachments in loaded messages.",{exact:true}).waitFor();
       await filter.focus();
       await filter.selectOption("images");
       assert.equal(await filter.evaluate(el=>el===document.activeElement),true);
@@ -157,9 +188,12 @@ try{
       await dialog.getByText("Showing 3 of 3 matching attachments in loaded messages.",{exact:true}).waitFor();
       assert.equal(await items.getByRole("button").count(),3);
       assert.equal(await items.getByRole("button",{name:`Show ${imageName} in message 7`,exact:true}).count(),0);
+      await byName.fill("Report");
+      await dialog.getByText("Showing 1 of 1 matching attachments in loaded messages.",{exact:true}).waitFor();
       await dialog.getByRole("button",{name:"Files in loaded messages"}).click();
       await dialog.getByRole("button",{name:"Files in loaded messages"}).click();
       assert.equal(await filter.inputValue(),"all");
+      assert.equal(await byName.inputValue(),"","Collapsing the disclosure discards the local name filter");
       await dialog.getByText("Showing 4 of 4 matching attachments in loaded messages.",{exact:true}).waitFor();
       await filter.selectOption("files");
       assert.equal(reads.length,beforeReads);
@@ -171,5 +205,6 @@ try{
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
     } finally {await context.close();}
   }
-  console.log("PASS: ordinary links open native tabs; escaped attachment filenames retain file/image cards, displayed text and download name; loaded attachment filters and source navigation.");
+  console.log("PASS: ordinary links open native tabs; escaped attachment filenames retain file/image cards, displayed text and download name; loaded attachment type/name filters, keyboard focus and source navigation.");
 } finally{await browser.close();}
+}
