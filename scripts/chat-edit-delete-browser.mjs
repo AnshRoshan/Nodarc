@@ -58,7 +58,7 @@ const browser=await chromium.launch({headless:true,...(process.env.CORTEX_TEST_C
   ? {executablePath:process.env.CORTEX_TEST_CHROMIUM}:{})});
 try {
   for(const mode of ["malformed","refused"]){
-    const group=mode==="malformed",page=await browser.newPage({viewport:{width:group?390:1280,height:800},serviceWorkers:"block"});
+    const group=mode==="malformed",page=await browser.newPage({viewport:{width:group?390:1280,height:800},hasTouch:group,serviceWorkers:"block"});
     try {
       const url="https://chat.example.invalid/"+(group?"group":"dm"),errors=[],unexpected=[];
       page.on("pageerror",e=>errors.push(e.message));
@@ -78,8 +78,44 @@ try {
       await page.goto(url);await page.addScriptTag({content:bundle.outputFiles[0].text});
       await page.evaluate(mode=>{globalThis.fixture.mode=mode},mode);
       const row=page.locator('[data-chat-row="1"]'),composer=page.locator("textarea"),
-        edit=row.getByRole("button",{name:"Edit message",exact:true}),save=page.getByRole("button",{name:"Save edit",exact:true});
-      await row.waitFor();await composer.fill("Ordinary separate draft");await edit.click();await save.waitFor();
+        more=row.getByRole("button",{name:"Message actions for message 1",exact:true}),
+        menu=page.getByRole("menu"),
+        edit=menu.getByRole("menuitem",{name:"Edit message",exact:true}),save=page.getByRole("button",{name:"Save edit",exact:true});
+      await row.waitFor();
+      // No persistent Reply/Pin/Edit/Delete controls. Keyboard opening and
+      // Escape must not send, edit or delete anything.
+      assert.equal(await row.getByRole("button",{name:"Edit message",exact:true}).count(),0);
+      if(group){
+        const touchTarget=await more.boundingBox();
+        assert.ok(touchTarget&&touchTarget.width>=44&&touchTarget.height>=44);
+      }
+      await more.focus();await more.press("Enter");await menu.waitFor();
+      await page.waitForFunction(()=>{
+        const el=document.activeElement?.closest('[role="menu"]');
+        return !!el&&Math.abs(el.getBoundingClientRect().width-el.offsetWidth)<0.5;
+      });
+      assert.equal(await page.evaluate(()=>matchMedia("(hover: none), (any-pointer: coarse)").matches),group);
+      const bounds=await menu.boundingBox(),viewport=page.viewportSize();
+      assert.ok(bounds&&viewport&&bounds.width>=(group?264:212)&&bounds.width<=(group?272:220));
+      assert.ok(bounds.height<=(group?352:276));
+      assert.ok(bounds.x>=-1&&bounds.y>=-1&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1);
+      const reactionBounds=await menu.getByRole("menuitem",{name:"React with 👍",exact:true}).boundingBox();
+      const editBounds=await edit.boundingBox();
+      assert.ok(reactionBounds&&editBounds);
+      if(group){
+        assert.ok(reactionBounds.width>=43.5&&reactionBounds.height>=43.5&&editBounds.height>=43.5);
+      }else{
+        assert.ok(reactionBounds.width>=32&&reactionBounds.width<=36&&reactionBounds.height>=32&&reactionBounds.height<=36);
+        assert.ok(editBounds.height>=32&&editBounds.height<=36);
+      }
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1");
+      await more.press("ArrowDown");await menu.waitFor();
+      await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});
+      await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});
+      assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
+      await composer.fill("Ordinary separate draft");await more.click();await edit.click();await save.waitFor();
+      await page.waitForFunction(()=>document.activeElement===document.querySelector("textarea"));
       await composer.fill("Attempted edit");
       await save.click();
       const refresh=page.getByRole("button",{name:"Refresh conversation",exact:true});
@@ -106,7 +142,8 @@ try {
 
       await page.evaluate(mode=>{globalThis.fixture.mode=mode},mode);
       async function confirmDelete(){
-        await row.getByRole("button",{name:"Delete message",exact:true}).click();
+        await more.click();
+        await menu.getByRole("menuitem",{name:"Delete message",exact:true}).click();
         await page.getByRole("alertdialog").getByRole("button",{name:"Delete",exact:true}).click();
       }
       await confirmDelete();
@@ -114,7 +151,9 @@ try {
       await review.waitFor();
       await page.getByText(group?"Message deletion was not confirmed.":"The delete was refused.",{exact:false}).waitFor();
       assert.equal(await row.count(),1);
-      assert.equal(await row.getByRole("button",{name:"Delete message",exact:true}).isDisabled(),true);
+      await more.click();
+      assert.equal(await menu.getByRole("menuitem",{name:"Delete message",exact:true}).isDisabled(),true);
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
       assert.equal(await page.evaluate(()=>globalThis.fixture.deletes),1);
       await review.click();await page.getByText("Could not review the message deletion.",{exact:false}).waitFor();
       assert.equal(await row.count(),1);

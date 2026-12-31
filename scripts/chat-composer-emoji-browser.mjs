@@ -134,12 +134,14 @@ try {
       assert.equal(await page.evaluate(()=>globalThis.fixture.writes.length),0);
 
       // Reply and edit stay in their current modes; insertion doesn't send.
-      await page.getByRole("button",{name:"Reply to message 1",exact:true}).click();
+      await page.getByRole("button",{name:"Message actions for message 1",exact:true}).click();
+      await page.getByRole("menuitem",{name:"Reply to message 1",exact:true}).click();
       await composer.fill("a🧪b");await select(1,3);await mousePick("Thumbs up");await waitCaret("a👍b",3);
       await page.getByRole("button",{name:"Send reply",exact:true}).waitFor();
       await page.getByRole("button",{name:"Cancel reply",exact:true}).click();
       await composer.fill("Separate ordinary draft");
-      await page.locator('[data-chat-row="2"]').getByRole("button",{name:"Edit message",exact:true}).click();
+      await page.getByRole("button",{name:"Message actions for message 2",exact:true}).click();
+      await page.getByRole("menuitem",{name:"Edit message",exact:true}).click();
       assert.equal(await composer.inputValue(),"Own fixture");
       await select(0,3);await mousePick("Sparkles");await waitCaret("✨ fixture",1);
       await page.getByRole("button",{name:"Save edit",exact:true}).waitFor();

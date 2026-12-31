@@ -9,8 +9,10 @@ import {
   IconButton,
   Menu,
   MenuButton,
+  MenuDivider,
   MenuItem,
   MenuList,
+  Portal,
   Spinner,
   Text,
   Textarea,
@@ -57,6 +59,7 @@ import {
   VscClearAll,
   VscClose,
   VscComment,
+  VscEllipsis,
   VscFile,
   VscSearch,
   VscReply,
@@ -91,7 +94,7 @@ import type { MentionQuery } from "./chatMentionComposer";
 import { chatAccessLost, chatSessionKey, createChatReadFence } from "./chatSessionScope";
 import { ConfirmModal } from "./Dialogs";
 import GroupAgentPanel from "./GroupAgentPanel";
-import GroupPinsPanel, { GroupPinMessageButton, GroupPinsToggle } from "./GroupPinsPanel";
+import GroupPinsPanel, { GroupPinMessageItem, GroupPinsToggle } from "./GroupPinsPanel";
 import DirectDmTransferControl from "./DirectDmTransferControl";
 import { resolveDirectDmPanelScope } from "./directDmPanelState";
 import { useGroupPins } from "./useGroupPins";
@@ -227,52 +230,30 @@ function hueOf(s: string) {
   return h;
 }
 
-// Hover emoji picker. Box buttons (not MenuItem) render the emoji row reliably.
-function ReactionPicker({ onPick, disabled }: { onPick: (emoji: string) => void; disabled?: boolean }) {
-  const { isOpen, onOpen, onClose } = useDisclosure();
+// Quick reactions are real menu items, so a keyboard can reach the same
+// choices as touch and pointer users without opening a nested popup.
+function ReactionItems({ onPick, disabled }: { onPick: (emoji: string) => void; disabled?: boolean }) {
   return (
-    <Menu
-      isLazy
-      placement="top"
-      isOpen={isOpen}
-      onOpen={onOpen}
-      onClose={onClose}
-    >
-      <MenuButton
-        as={IconButton}
-        aria-label="Add reaction"
-        isDisabled={disabled}
-        icon={<Icon as={LuSmilePlus} />}
-        size="xs"
-        variant="ghost"
-        color="ink.subtle"
-        _hover={{ color: "ink.base", bg: "surface.hover" }}
-      />
-      <MenuList minW="auto" p={1}>
-        <HStack spacing={0}>
-          {PRESET_EMOJI.map((e) => (
-            <Box
-              as="button"
-              type="button"
-              disabled={disabled}
-              key={e}
-              px={2}
-              py={1}
-              fontSize="lg"
-              lineHeight={1}
-              borderRadius="md"
-              _hover={{ bg: "surface.hover" }}
-              onClick={() => {
-                onPick(e);
-                onClose();
-              }}
-            >
-              {e}
-            </Box>
-          ))}
-        </HStack>
-      </MenuList>
-    </Menu>
+    <Box role="presentation" display="grid" gridTemplateColumns="repeat(6, minmax(0, 1fr))">
+      {PRESET_EMOJI.map((emoji) => (
+        <MenuItem
+          key={emoji}
+          type="button"
+          aria-label={`React with ${emoji}`}
+          title={`React with ${emoji}`}
+          data-quick-reaction=""
+          isDisabled={disabled}
+          justifyContent="center"
+          px={0}
+          py={1}
+          fontSize="lg"
+          borderRadius="md"
+          onClick={() => onPick(emoji)}
+        >
+          {emoji}
+        </MenuItem>
+      ))}
+    </Box>
   );
 }
 
@@ -711,7 +692,7 @@ type Props = {
   alertMute?: { muted: boolean; toggle: () => void };
 };
 
-function CopyButton({ text }: { text: string }) {
+function CopyMenuItem({ text }: { text: string }) {
   const toast = useToast();
   const [action] = useState(createChatCopyAction);
   const [phase, setPhase] = useState<ChatCopyPhase | "idle">("idle");
@@ -725,28 +706,26 @@ function CopyButton({ text }: { text: string }) {
   }, [action, text]);
 
   return (
-    <Tooltip label={phase === "copied" ? "Copied" : phase === "pending" ? "Copying…" : "Copy"} openDelay={300}>
-      <IconButton
-        aria-label="Copy message"
-        aria-busy={phase === "pending"}
-        aria-disabled={phase === "pending"}
-        icon={<Icon as={phase === "copied" ? VscCheck : LuCopy} />}
-        size="xs"
-        variant="ghost"
-        color="ink.subtle"
-        _hover={{ color: "ink.base", bg: "surface.hover" }}
-        onClick={() => {
-          void action.copy(text, () => navigator.clipboard, next => {
-            window.clearTimeout(reset.current);
-            setPhase(next);
-            if (next === "pending") return;
-            toast(next === "copied" ? { title: "Message copied", status: "success", duration: 1500 }
-              : { title: "Could not copy message", description: "Select the text and copy it manually.", status: "error", duration: 3500 });
-            reset.current = window.setTimeout(() => setPhase("idle"), 1200);
-          });
-        }}
-      />
-    </Tooltip>
+    <MenuItem
+      aria-label="Copy message"
+      aria-busy={phase === "pending"}
+      isDisabled={phase === "pending"}
+      type="button"
+      icon={<Icon as={phase === "copied" ? VscCheck : LuCopy} />}
+      borderRadius="md"
+      onClick={() => {
+        void action.copy(text, () => navigator.clipboard, next => {
+          window.clearTimeout(reset.current);
+          setPhase(next);
+          if (next === "pending") return;
+          toast(next === "copied" ? { title: "Message copied", status: "success", duration: 1500 }
+            : { title: "Could not copy message", description: "Select the text and copy it manually.", status: "error", duration: 3500 });
+          reset.current = window.setTimeout(() => setPhase("idle"), 1200);
+        });
+      }}
+    >
+      {phase === "copied" ? "Copied" : phase === "pending" ? "Copying…" : "Copy message"}
+    </MenuItem>
   );
 }
 
@@ -1194,7 +1173,11 @@ function ChatSession({
     setDraftRetention("empty");
     setReplyId(id);
     setReplyFeedback("");
-    requestAnimationFrame(() => inputRef.current?.focus());
+    // The menu restores its trigger on close. Focus the chosen composer
+    // after that restoration, but never a conversation that has been left.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (active.current) inputRef.current?.focus();
+    }));
   }
 
   async function refreshUncertainReply() {
@@ -1353,7 +1336,11 @@ function ChatSession({
     assignDraft(m.body, false);
     setPends([]);
     setMention(null);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    // The menu restores its trigger on close. Focus the chosen composer
+    // after that restoration, but never a conversation that has been left.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (active.current) inputRef.current?.focus();
+    }));
   }
 
   function cancelEdit() {
@@ -2104,47 +2091,90 @@ function ChatSession({
                 const metaText = `${m.edited_at ? "edited · " : ""}${timeOf(m.created_at)}`;
 
                 const actions = (
-                  <HStack
-                    spacing={0.5}
-                    opacity={0}
-                    _groupHover={{ opacity: 1 }}
-                    _focusWithin={{ opacity: 1 }}
-                    sx={{ "@media (hover: none), (any-pointer: coarse)": { opacity: 1 } }}
-                    transition="opacity 0.12s"
-                    flexShrink={0}
-                    alignSelf="center"
-                  >
-                    <IconButton size="xs" variant="ghost" color="ink.subtle" icon={<VscReply />}
-                      aria-label={`Reply to message ${m.id}`} title="Reply"
-                      isDisabled={!!uploadStep || sending || messageLocked || editing != null || replyUncertain} onClick={() => chooseReply(m.id)} />
-                    <GroupPinMessageButton controls={pins} messageId={m.id} />
-                    <ReactionPicker disabled={!canSend || !reactionVisible || directTransferOpen || reactionMutations[m.id]?.pending || reactionMutations[m.id]?.review} onPick={(e) => react(m.id, e)} />
-                    <CopyButton text={m.body} />
-                    {mine && (
-                      <>
-                        {!m.poll && <IconButton
-                          aria-label="Edit message"
-                          icon={<Icon as={LuPencil} />}
-                          size="xs"
-                          variant="ghost"
-                          color="ink.subtle"
-                          _hover={{ color: "ink.base", bg: "surface.hover" }}
-                          isDisabled={!!uploadStep || sending || messageLocked || deleteLocked || clearLocked}
-                          onClick={() => startEdit(m)}
-                        />}
-                        <IconButton
-                          aria-label="Delete message"
-                          icon={<Icon as={LuTrash2} />}
-                          size="xs"
-                          variant="ghost"
-                          color="ink.subtle"
-                          _hover={{ color: "state.bad", bg: "surface.hover" }}
-                          isDisabled={sending || editing != null || messageLocked || deleteLocked || clearLocked}
-                          onClick={() => setConfirmDel(m.id)}
-                        />
-                      </>
-                    )}
-                  </HStack>
+                  <Box flexShrink={0} alignSelf="center">
+                    <Menu isLazy lazyBehavior="keepMounted" placement={mine ? "bottom-end" : "bottom-start"}>
+                      {({ onClose }) => <>
+                      <MenuButton
+                        as={IconButton}
+                        type="button"
+                        aria-label={`Message actions for message ${m.id}`}
+                        title="Message actions"
+                        icon={<Icon as={VscEllipsis} boxSize="18px" />}
+                        size="sm"
+                        variant="ghost"
+                        color="ink.subtle"
+                        w={{ base: "44px", md: "32px" }}
+                        h={{ base: "44px", md: "32px" }}
+                        minW={0}
+                        opacity={0}
+                        _groupHover={{ opacity: 1 }}
+                        _focusVisible={{ opacity: 1 }}
+                        _expanded={{ opacity: 1, bg: "surface.hover" }}
+                        sx={{ "@media (hover: none), (any-pointer: coarse)": { opacity: 1, width: "44px", height: "44px" } }}
+                      />
+                      <Portal>
+                        <MenuList
+                          aria-label={`Actions for message ${m.id}`}
+                          onKeyDown={(event) => { if (event.key === "Tab") onClose(); }}
+                          minW="0"
+                          w="min(216px, calc(100vw - 16px))"
+                          maxH="min(276px, calc(100dvh - 24px))"
+                          overflowY="auto"
+                          overflowX="hidden"
+                          p="3px"
+                          borderRadius="md"
+                          sx={{
+                            "& [role=menuitem]": {
+                              minHeight: "34px", minWidth: 0, width: "100%", marginInline: 0,
+                              padding: "4px 8px", fontSize: "13px",
+                            },
+                            "& [data-quick-reaction]": { padding: 0, fontSize: "16px" },
+                            "& .chakra-menu__icon-wrapper": { fontSize: "16px", marginInlineEnd: "8px" },
+                            "@media (hover: none), (any-pointer: coarse)": {
+                              width: "min(272px, calc(100vw - 16px))",
+                              maxHeight: "min(352px, calc(100dvh - 24px))",
+                              "& [role=menuitem]": { minHeight: "44px" },
+                              "& [data-quick-reaction]": { fontSize: "18px" },
+                            },
+                          }}
+                        >
+                          <ReactionItems
+                            disabled={!canSend || !reactionVisible || directTransferOpen || reactionMutations[m.id]?.pending || reactionMutations[m.id]?.review}
+                            onPick={(e) => react(m.id, e)}
+                          />
+                          <MenuDivider my={1} />
+                          <MenuItem type="button" icon={<VscReply />} aria-label={`Reply to message ${m.id}`}
+                            borderRadius="md"
+                            isDisabled={!!uploadStep || sending || messageLocked || editing != null || replyUncertain}
+                            onClick={() => chooseReply(m.id)}>Reply</MenuItem>
+                          <GroupPinMessageItem controls={pins} messageId={m.id} />
+                          <CopyMenuItem text={m.body} />
+                          {mine && (
+                            <>
+                              {!m.poll && <MenuItem
+                                type="button"
+                                aria-label="Edit message"
+                                icon={<Icon as={LuPencil} />}
+                                borderRadius="md"
+                                isDisabled={!!uploadStep || sending || messageLocked || deleteLocked || clearLocked}
+                                onClick={() => startEdit(m)}
+                              >Edit message</MenuItem>}
+                              <MenuItem
+                                type="button"
+                                aria-label="Delete message"
+                                icon={<Icon as={LuTrash2} />}
+                                borderRadius="md"
+                                color="state.bad"
+                                isDisabled={sending || editing != null || messageLocked || deleteLocked || clearLocked}
+                                onClick={() => setConfirmDel(m.id)}
+                              >Delete message</MenuItem>
+                            </>
+                          )}
+                        </MenuList>
+                      </Portal>
+                      </>}
+                    </Menu>
+                  </Box>
                 );
 
                 // Single-attachment messages render as sleek one-piece cards
