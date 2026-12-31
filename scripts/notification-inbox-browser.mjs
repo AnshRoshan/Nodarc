@@ -163,14 +163,31 @@ try {
     assert.match(await description(),/8 unread messages/);
     // Actual open popover and touch target must fit the narrow viewport,
     // including the bottom-left rail placement used by the workspace.
+    // Chakra's PopoverTransition scales from .95 to 1 during entrance.
+    // Fit alone can be true while descendants still have scaled hit boxes.
+    // Wait for the actual open animation to settle, without waiting for the
+    // target size assertion itself or relying on a fixed delay.
     await page.waitForFunction(()=>{
       const el=document.querySelector('[role="dialog"][aria-label="Notifications"]');
-      const r=el?.getBoundingClientRect();
-      return !!r && r.width>0 && r.height>0 && r.left>=-1 && r.top>=-1 &&
+      if(!el)return false;
+      const style=getComputedStyle(el),r=el.getBoundingClientRect();
+      const unscaled=style.transform==="none"||new DOMMatrixReadOnly(style.transform).isIdentity;
+      return unscaled && Number(style.opacity)===1 && style.visibility==="visible" &&
+        r.width>0 && r.height>0 && r.left>=-1 && r.top>=-1 &&
         r.right<=innerWidth+1 && r.bottom<=innerHeight+1;
     });
-    const rect=await filter.locator("..").boundingBox();
-    assert.ok(rect && rect.height>=(touch?44:32),`filter hit area at ${width}`);
+    const label=filter.locator(".."),rect=await label.boundingBox();
+    const hit=await label.evaluate(el=>{
+      const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      const target=document.elementFromPoint(x,y);
+      return {cssMinHeight:parseFloat(getComputedStyle(el).minHeight),height:r.height,width:r.width,
+        labelHit:!!target&&el.contains(target)};
+    });
+    const minimum=touch?44:32;
+    assert.ok(hit.cssMinHeight>=minimum,`filter CSS target at ${width}: ${JSON.stringify(hit)}`);
+    assert.ok(rect && rect.height>=minimum && rect.width>=minimum,
+      `filter hit area at ${width}: ${JSON.stringify({rect,hit})}`);
+    assert.equal(hit.labelHit,true,`filter center is physically reachable at ${width}: ${JSON.stringify(hit)}`);
     assert.match(await filter.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),
       /saved message previews, not full history/);
     await toggle();
