@@ -12,3 +12,15 @@ export function shouldCloseSwitcherOnBlur(
     ? to === "outside"
     : backwardsTab && to === "trigger");
 }
+
+// The switcher's own close may restore only if focus still belongs to that
+// popup (or has fallen to the document). Explicit outside focus transitions
+// win even if activeElement momentarily reports body during focusout.
+export function shouldRestoreSwitcherFocus(
+  open: boolean,
+  leaving: boolean,
+  active: "trigger" | "content" | "outside" | "none",
+  triggerAvailable: boolean,
+): boolean {
+  return open && !leaving && triggerAvailable && (active === "content" || active === "none");
+}

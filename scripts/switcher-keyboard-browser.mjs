@@ -54,8 +54,9 @@ const bundle=await build({
 });
 const browser=await chromium.launch({headless:true,
   ...(process.env.NODARC_TEST_CHROMIUM?{executablePath:process.env.NODARC_TEST_CHROMIUM}:{})});
+let diagnosticPage;
 try {
-  const page=await browser.newPage({viewport:{width:390,height:600},serviceWorkers:"block"});
+  const page=diagnosticPage=await browser.newPage({viewport:{width:390,height:600},serviceWorkers:"block"});
   const errors=[],network=[];page.on("pageerror",e=>errors.push(e.message));page.setDefaultTimeout(8000);
   await page.route("**/*",route=>{
     if(route.request().isNavigationRequest()&&route.request().url()==="https://switcher.example.invalid/")
@@ -118,9 +119,16 @@ try {
   await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202],["project",102]]);
   await projects.fill("One Project");await key("Enter");await project.waitFor({state:"hidden"});
   assert.deepEqual(await switches(),[["space",20],["project",202],["project",102],["project",301]]);
+  // Closing a Project explicitly restores its own trigger before any later
+  // focus operation. Reopening Space immediately must not lose focus to a
+  // delayed Project restoration.
+  await focus(projectTrigger);
   // A roster refresh that removes a currently filtered space must not
   // leave behind a hidden or stale Enter selection.
-  await spaceTrigger.focus();await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");
+  await spaceTrigger.focus();await focus(spaceTrigger);await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");
+  await page.evaluate(()=>new Promise(requestAnimationFrame));await focus(spaces);
+  assert.equal(await projectTrigger.getAttribute("aria-expanded"),"false");
+  assert.equal(await spaceTrigger.getAttribute("aria-expanded"),"true");
   await spaces.fill("North Beta");await choice(space,"North Beta").waitFor();
   await page.evaluate(()=>window.revokeGroup(20));assert.equal(await choice(space,"North Beta").count(),0);
   await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202],["project",102],["project",301]]);
@@ -163,4 +171,28 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.actions),[]);
   assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
   console.log("Passed: actual space/project filters, visible-only Enter, native arrow focus, ancillary Tab, scope change reset, explicit selection, and reverse/forward focus exit at 320/390/1280px.");
+} catch (error) {
+  // The fixture is entirely synthetic. Report bounded focus/visibility state
+  // on an actual failure, without DOM contents or any user records.
+  if (diagnosticPage) {
+    const state=await diagnosticPage.evaluate(()=>{
+      const active=document.activeElement;
+      const describe=node=>node?{
+        tag:node.tagName,label:node.getAttribute("aria-label"),
+        role:node.getAttribute("role"),expanded:node.getAttribute("aria-expanded")
+      }:null;
+      const panels=["Choose a space","Choose a project"].map(label=>{
+        const el=document.querySelector(`[role="dialog"][aria-label="${label}"]`);
+        const parent=el?.parentElement;
+        const style=el?getComputedStyle(el):null,outer=parent?getComputedStyle(parent):null;
+        return {label,display:style?.display,visibility:style?.visibility,opacity:style?.opacity,
+          parentDisplay:outer?.display,parentVisibility:outer?.visibility};
+      });
+      return {active:describe(active),hasFocus:document.hasFocus(),
+        triggers:["Switch space","Switch project"].map(label=>describe(document.querySelector(`button[aria-label="${label}"]`))),
+        panels};
+    }).catch(()=>null);
+    console.error("Synthetic switcher failure state:",JSON.stringify(state));
+  }
+  throw error;
 } finally {await browser.close()}

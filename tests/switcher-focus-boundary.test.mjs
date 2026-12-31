@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shouldCloseSwitcherOnBlur as close } from "../src/switcherFocusBoundary.ts";
+import { shouldCloseSwitcherOnBlur as close, shouldRestoreSwitcherFocus as restore } from "../src/switcherFocusBoundary.ts";
 
 test("reverse Tab out of switcher content closes when focus naturally lands on the trigger", () => {
   assert.equal(close(true,"content","trigger",true),true);
@@ -22,4 +22,16 @@ test("pointer returning to the trigger must not preempt the native click toggle"
     for (const to of ["trigger","content","outside"])
       for (const reverse of [false,true])
         assert.equal(close(false,from,to,reverse),false);
+});
+
+test("explicit close restores only currently owned focus, never an outside focus transition", () => {
+  assert.equal(restore(true,false,"content",true),true);
+  assert.equal(restore(true,false,"none",true),true);
+  assert.equal(restore(true,false,"trigger",true),false);
+  assert.equal(restore(true,false,"outside",true),false);
+  for (const active of ["trigger","content","outside","none"]) {
+    assert.equal(restore(true,true,active,true),false);
+    assert.equal(restore(false,false,active,true),false);
+    assert.equal(restore(true,false,active,false),false);
+  }
 });
