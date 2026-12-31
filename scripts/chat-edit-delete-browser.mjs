@@ -81,6 +81,20 @@ try {
         more=row.getByRole("button",{name:"Message actions for message 1",exact:true}),
         menu=page.getByRole("menu"),
         edit=menu.getByRole("menuitem",{name:"Edit message",exact:true}),save=page.getByRole("button",{name:"Save edit",exact:true});
+      // Check the actual controlled DOM node, not only getByRole: aria-hidden
+      // or opacity:0 alone must not make an invisible menu seem dismissed.
+      async function assertClosedDOM(){
+        const id=await more.getAttribute("aria-controls");
+        assert.ok(id);
+        await page.waitForFunction(menuId=>{
+          const trigger=document.querySelector('[data-chat-row="1"] button[aria-label="Message actions for message 1"]');
+          const exact=document.getElementById(menuId);
+          return trigger?.getAttribute("aria-expanded")==="false"&&!!exact&&
+            exact.getAttribute("aria-hidden")==="true"&&getComputedStyle(exact).display==="none"&&
+            exact.getClientRects().length===0&&!exact.contains(document.activeElement)&&
+            Array.from(exact.querySelectorAll("button,[tabindex]")).every(el=>el.getClientRects().length===0);
+        },id);
+      }
       await row.waitFor();
       // No persistent Reply/Pin/Edit/Delete controls. Keyboard opening and
       // Escape must not send, edit or delete anything.
@@ -108,84 +122,13 @@ try {
         assert.ok(reactionBounds.width>=32&&reactionBounds.width<=36&&reactionBounds.height>=32&&reactionBounds.height<=36);
         assert.ok(editBounds.height>=32&&editBounds.height<=36);
       }
-      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Message actions for message 1");
       await more.press("ArrowDown");await menu.waitFor();
       // Visible isn't necessarily keyboard-focused: Chakra enters its menu
       // after opening. Test Tab from a genuinely focused menu first.
       await page.waitForFunction(()=>!!document.activeElement?.closest('[role="menu"]'));
-      // Failure-only diagnostics for the synthetic mounted fixture. Observers
-      // are passive and never focus, close menus or consume keyboard events.
-      await more.evaluate(trigger=>{
-        const id=trigger.getAttribute("aria-controls");
-        const ownMenu=()=>id?document.getElementById(id):null;
-        const label=element=>element instanceof Element?{
-          tag:element.tagName,role:element.getAttribute("role"),
-          ariaLabel:element.getAttribute("aria-label")?.slice(0,120)??null,
-          id:element.id||null,
-        }:null;
-        function style(element){
-          if(!element)return null;
-          const css=getComputedStyle(element),rect=element.getBoundingClientRect();
-          return {...label(element),connected:element.isConnected,
-            display:css.display,visibility:css.visibility,opacity:css.opacity,
-            ariaHidden:element.getAttribute("aria-hidden"),hidden:element.hasAttribute("hidden"),
-            width:Math.round(rect.width*10)/10,height:Math.round(rect.height*10)/10};
-        }
-        function snapshot(){
-          const exact=ownMenu(),ancestors=[];
-          for(let el=exact?.parentElement;el&&ancestors.length<4;el=el.parentElement)ancestors.push(style(el));
-          return {
-            trigger:{...label(trigger),expanded:trigger.getAttribute("aria-expanded"),controls:id},
-            active:label(document.activeElement),activeInExactMenu:!!exact?.contains(document.activeElement),
-            exactMenu:style(exact),wrappers:ancestors,
-            roleMenuCount:document.querySelectorAll('[role="menu"]').length,
-            exactLabelCount:document.querySelectorAll('[role="menu"][aria-label="Actions for message 1"]').length,
-          };
-        }
-        const before=snapshot(),events=[],cleanups=[];
-        function observe(node,type,capture,stage){
-          if(!node)return;
-          const listener=event=>{
-            if((type==="keydown"||type==="keyup")&&event.key!=="Tab")return;
-            if(events.length>=32)return;
-            const exact=ownMenu();
-            events.push({stage,type:event.type,phase:event.eventPhase,
-              key:event.key==="Tab"?"Tab":null,shiftKey:event.key==="Tab"?event.shiftKey:null,
-              target:label(event.target),active:label(document.activeElement),
-              targetInExactMenu:!!exact?.contains(event.target),
-              pathHasExactMenu:!!exact&&event.composedPath().includes(exact),
-              expanded:trigger.getAttribute("aria-expanded"),
-              defaultPrevented:event.defaultPrevented,cancelBubble:event.cancelBubble});
-          };
-          node.addEventListener(type,listener,{capture,passive:true});
-          cleanups.push(()=>node.removeEventListener(type,listener,{capture}));
-        }
-        observe(document,"keydown",true,"document capture");
-        observe(ownMenu(),"keydown",true,"exact menu capture");
-        observe(ownMenu(),"keydown",false,"exact menu bubble");
-        observe(document,"keydown",false,"document bubble");
-        observe(document,"keyup",true,"document keyup capture");
-        observe(document,"focusin",true,"document focusin capture");
-        observe(document,"focusout",true,"document focusout capture");
-        globalThis.nodarcTabProbe={
-          report:()=>({before,after:snapshot(),events:events.slice()}),
-          dispose:()=>{cleanups.forEach(remove=>remove());delete globalThis.nodarcTabProbe;},
-        };
-      });
-      try{
-        await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});
-      }catch(error){
-        try{
-          const diagnostic=await page.evaluate(()=>globalThis.nodarcTabProbe?.report());
-          console.error("NODARC_TAB_DIAGNOSTIC "+JSON.stringify({mode,group,diagnostic}));
-        }catch{
-          console.error("NODARC_TAB_DIAGNOSTIC unavailable");
-        }
-        throw error;
-      }finally{
-        await page.evaluate(()=>globalThis.nodarcTabProbe?.dispose()).catch(()=>{});
-      }
+      await page.keyboard.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>!document.activeElement?.closest('[role="menu"]'));
       // Tab can also reach the still-focused trigger during that handoff.
       // Deliberately focus it while expanded and verify native traversal.
@@ -196,10 +139,10 @@ try {
       });
       await more.focus();
       assert.equal(await more.evaluate(el=>document.activeElement===el),true);
-      await more.press("Tab");await menu.waitFor({state:"hidden"});
+      await more.press("Tab");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")!=="Message actions for message 1"&&
         !document.activeElement?.closest('[role="menu"]'));
-      await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});
+      await more.click();await menu.waitFor();await composer.click();await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.patches+globalThis.fixture.deletes),0);
       await composer.fill("Ordinary separate draft");await more.click();await edit.click();await save.waitFor();
       await page.waitForFunction(()=>document.activeElement===document.querySelector("textarea"));
@@ -240,7 +183,7 @@ try {
       assert.equal(await row.count(),1);
       await more.click();
       assert.equal(await menu.getByRole("menuitem",{name:"Delete message",exact:true}).isDisabled(),true);
-      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+      await page.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await assertClosedDOM();
       assert.equal(await page.evaluate(()=>globalThis.fixture.deletes),1);
       await review.click();await page.getByText("Could not review the message deletion.",{exact:false}).waitFor();
       assert.equal(await row.count(),1);
