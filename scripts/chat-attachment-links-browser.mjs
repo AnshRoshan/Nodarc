@@ -85,6 +85,20 @@ try{
       }
       assert.equal(await row(4).getByText("Tap to download").count(),1);
       assert.deepEqual(reads,[]);
+      // A valid scope can have attachments but no images. An empty category
+      // should not be reported as an empty conversation or infer unloaded files.
+      await page.getByRole("button",{name:"Search this conversation"}).click();
+      const beforeUploadDialog=page.getByRole("dialog");
+      await beforeUploadDialog.getByRole("button",{name:"Files in loaded messages"}).click();
+      const emptyImageFilter=beforeUploadDialog.getByRole("combobox",{name:"Attachment type"});
+      await emptyImageFilter.selectOption("images");
+      await beforeUploadDialog.getByText("No images in the loaded messages.",{exact:true}).waitFor();
+      assert.equal(await beforeUploadDialog.getByRole("list",{name:"Conversation attachments"}).count(),0);
+      assert.deepEqual(await emptyImageFilter.locator("option").allTextContents(),
+        ["All (1)","Images (0)","Files and audio (1)"]);
+      await beforeUploadDialog.getByRole("button",{name:"Close",exact:true}).click();
+      await beforeUploadDialog.waitFor({state:"hidden"});
+      assert.deepEqual(reads,[]);
       const [popup]=await Promise.all([page.waitForEvent("popup"),row(1).getByRole("link",{name:"External guide"}).click()]);
       await popup.getByText("Synthetic external guide").waitFor();await popup.close();
       const [internal]=await Promise.all([page.waitForEvent("popup"),row(2).getByRole("link",{name:"Internal guide"}).click()]);
@@ -130,6 +144,24 @@ try{
         await items.getByRole("button",{name:`Show ${name} in message ${id}`,exact:true}).waitFor();
       }
       assert.equal(await items.getByText(/guide|Ordinary similar path/i).count(),0);
+      const filter=dialog.getByRole("combobox",{name:"Attachment type"});
+      assert.equal(await filter.inputValue(),"all");
+      assert.deepEqual(await filter.locator("option").allTextContents(),["All (4)","Images (1)","Files and audio (3)"]);
+      await filter.focus();
+      await filter.selectOption("images");
+      assert.equal(await filter.evaluate(el=>el===document.activeElement),true);
+      await dialog.getByText("Showing 1 of 1 matching attachments in loaded messages.",{exact:true}).waitFor();
+      assert.equal(await items.getByRole("button").count(),1);
+      await items.getByRole("button",{name:`Show ${imageName} in message 7`,exact:true}).waitFor();
+      await filter.selectOption("files");
+      await dialog.getByText("Showing 3 of 3 matching attachments in loaded messages.",{exact:true}).waitFor();
+      assert.equal(await items.getByRole("button").count(),3);
+      assert.equal(await items.getByRole("button",{name:`Show ${imageName} in message 7`,exact:true}).count(),0);
+      await dialog.getByRole("button",{name:"Files in loaded messages"}).click();
+      await dialog.getByRole("button",{name:"Files in loaded messages"}).click();
+      assert.equal(await filter.inputValue(),"all");
+      await dialog.getByText("Showing 4 of 4 matching attachments in loaded messages.",{exact:true}).waitFor();
+      await filter.selectOption("files");
       assert.equal(reads.length,beforeReads);
       await items.getByRole("button",{name:`Show ${mixed} in message 6`,exact:true}).click();
       await dialog.waitFor({state:"hidden"});
@@ -139,5 +171,5 @@ try{
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
     } finally {await context.close();}
   }
-  console.log("PASS: ordinary links open native tabs; escaped attachment filenames retain file/image cards, displayed text and download name.");
+  console.log("PASS: ordinary links open native tabs; escaped attachment filenames retain file/image cards, displayed text and download name; loaded attachment filters and source navigation.");
 } finally{await browser.close();}
