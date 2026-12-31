@@ -63,6 +63,18 @@ try{
       const status=text=>panel.getByText(text,{exact:true}).waitFor();
       const focused=locator=>locator.evaluate(n=>document.activeElement===n);
       const tap=async locator=>mobile?locator.tap():locator.click();
+      const reviewConsent=async(keyboard=false)=>{
+        assert.equal(await check.isChecked(),false);
+        if(keyboard){
+          await check.focus();assert.ok(await focused(check));
+          await check.press("Space");
+        }else{
+          // Chakra's native input is visually covered by its visible control.
+          // Activate the real label instead of forcing a click on the input.
+          await tap(panel.getByText("I understand the direct connection disclosure.",{exact:true}));
+        }
+        assert.equal(await check.isChecked(),true);
+      };
       const mediaView=(phase,call,microphone,playback,canEnableMicrophone=true)=>({phase,call,microphone,playback,canEnableMicrophone,canPlayAudio:playback==="ready"||playback==="blocked"});
       await idle.waitFor();const icon=await idle.boundingBox();
       assert.ok(mobile?icon.width>=44&&icon.height>=44:icon.width<=36&&icon.height<=36);
@@ -70,7 +82,7 @@ try{
       await status("Review voice call");assert.equal(await btn("Start voice call").isDisabled(),true);
       assert.deepEqual(await actions(),[]);
       await page.keyboard.press("Escape");await panel.waitFor({state:"hidden"});assert.ok(await focused(idle));
-      await tap(idle);await panel.waitFor();await check.check();await tap(btn("Start voice call"));
+      await tap(idle);await panel.waitFor();await reviewConsent();assert.equal(await btn("Start voice call").isEnabled(),true);await tap(btn("Start voice call"));
       assert.deepEqual(await actions(),[["invite",consent]]);
       // A click cannot fabricate progress or a media connection.
       await status("Review voice call");assert.equal(await btn("Start voice call").isDisabled(),true);
@@ -87,12 +99,12 @@ try{
       await tap(btn("Decline"));assert.deepEqual((await actions()).at(-1),["decline",callee]);
       await view({phase:"idle"});await page.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
       await view({phase:"ringing",call:callee});await tap(incoming);await panel.waitFor();
-      assert.equal(await check.isChecked(),false);await check.check();
+      assert.equal(await check.isChecked(),false);await reviewConsent();
       // Replacing an invitation invalidates the old disclosure review.
       const replacement={id:"c".repeat(64),role:"callee"};
       await view({phase:"ringing",call:replacement});
       await page.waitForFunction(()=>document.querySelector('input[type="checkbox"]')?.checked===false);
-      assert.equal(await btn("Accept muted").isDisabled(),true);await check.check();await tap(btn("Accept muted"));
+      assert.equal(await btn("Accept muted").isDisabled(),true);await reviewConsent(true);assert.equal(await btn("Accept muted").isEnabled(),true);await tap(btn("Accept muted"));
       assert.deepEqual((await actions()).at(-1),["acceptMuted",replacement,consent]);
       assert.equal((await actions()).some(a=>a[0]==="enableMicrophone"),false);
       await view(mediaView("accepted",replacement,"off","unavailable",false));
@@ -117,7 +129,7 @@ try{
       await view({phase:"ending",call:replacement,microphone:"off",playback:"unavailable",canEnableMicrophone:false,canPlayAudio:false});
       await status("Ending call…");
       await view({phase:"ended"});await tap(btn("Close panel"));await panel.waitFor({state:"hidden"});
-      await view({phase:"idle"});await tap(idle);await panel.waitFor();await check.check();
+      await view({phase:"idle"});await tap(idle);await panel.waitFor();await reviewConsent(true);
       const prior=await actions();
       await page.evaluate(()=>fixture.setScope("fresh-incarnation"));await panel.waitFor({state:"hidden"});
       assert.deepEqual(await actions(),prior,"Scope remount cannot emit control actions");

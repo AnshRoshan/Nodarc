@@ -131,7 +131,12 @@ try{
       await page.evaluate(()=>voiceFixture.newTail=true);
       await page.locator('[data-chat-row="3"]').waitFor({state:"attached"});
       assert.deepEqual((await f()).seen,before,"No read marker while call review covers chat");
-      await panel.getByRole("checkbox",{name:"I understand the direct connection disclosure."}).check();
+      const check=panel.getByRole("checkbox",{name:"I understand the direct connection disclosure.",exact:true});
+      const consentLabel=panel.getByText("I understand the direct connection disclosure.",{exact:true});
+      assert.equal(await check.isChecked(),false);
+      assert.equal(await btn("Accept muted").isDisabled(),true);
+      if(width===320)await consentLabel.tap();else await consentLabel.click();
+      assert.equal(await check.isChecked(),true);assert.equal(await btn("Accept muted").isEnabled(),true);
       await btn("Accept muted").click();
       await panel.getByText("Voice connected",{exact:true}).waitFor();
       const ready=await f();
