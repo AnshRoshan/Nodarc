@@ -29,6 +29,11 @@ import {
 } from "./ChatView";
 import { Group, GroupThreadSummary, Me, Member } from "./api";
 import ChatAvatar from "./ChatAvatar";
+import {
+  ConversationFilter,
+  conversationMatchesFilter,
+  emptyConversationLabel,
+} from "./chatConversationFilter";
 
 export type ChatTarget = { kind: "group" } | { kind: "dm"; userId: number };
 
@@ -226,7 +231,7 @@ function ChatChannels({
   const [query, setQuery] = useState("");
   // People first: this is a messenger, and the thing you came to do is write
   // to a person, not browse channels.
-  const [tab, setTab] = useState<"people" | "groups" | "all">("people");
+  const [tab, setTab] = useState<ConversationFilter>("people");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const q = query.trim().toLowerCase();
 
@@ -300,9 +305,11 @@ function ChatChannels({
   const visible = items.filter(
     (it) =>
       itemMatches(it) &&
-      (tab === "all" ||
-        (tab === "people" && it.kind === "dm") ||
-        (tab === "groups" && it.kind === "group")),
+      conversationMatchesFilter(
+        tab,
+        it.kind,
+        it.kind === "dm" ? dmUnread?.[it.member.id] : groupThreads[it.group.id]?.unread,
+      ),
   );
   // The list is two different things — rooms and people — so it is labelled as
   // two sections rather than one undifferentiated column.
@@ -326,6 +333,7 @@ function ChatChannels({
             variant="unstyled"
             size="sm"
             fontSize="sm"
+            aria-label="Search conversations or people"
             placeholder="Search conversations or people…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -343,40 +351,46 @@ function ChatChannels({
         </Flex>
       </Box>
 
-      {/* All / People / Groups filter — the active segment is tinted, not
-          filled, so it stays legible against the panel it sits in. */}
+      {/* Keep both pairs together when the conversation sidebar is narrow.
+          Filtering changes the list only; the selected chat is not changed. */}
       <Box px={3} pb={2} flexShrink={0}>
-        <HStack spacing={1.5} bg="surface.hover" borderRadius="lg" p="3px">
-          {(
-            [
-              ["people", "People"],
-              ["groups", "Groups"],
-              ["all", "All"],
-            ] as const
-          ).map(([id, label]) => (
-            <Box
-              key={id}
-              as="button"
-              type="button"
-              flex={1}
-              py="5px"
-              px={2}
-              borderRadius="md"
-              fontSize="12px"
-              fontWeight={600}
-              userSelect="none"
-              transition="all 0.15s var(--cx-ease-soft)"
-              border="1px solid"
-              borderColor={tab === id ? "brand.500" : "transparent"}
-              bg={tab === id ? "accent.tint" : "transparent"}
-              color={tab === id ? "brand.300" : "ink.muted"}
-              _hover={tab === id ? undefined : { color: "ink.base" }}
-              onClick={() => setTab(id)}
-            >
-              {label}
-            </Box>
+        <Flex role="group" aria-label="Conversation filters" wrap="wrap"
+          gap={1} bg="surface.hover" borderRadius="lg" p="3px">
+          {([
+            [["people", "People"], ["groups", "Groups"]],
+            [["all", "All"], ["unread", "Unread"]],
+          ] as const).map((pair) => (
+            <Flex key={pair[0][0]} flex="1 1 110px" minW={0} gap={1}>
+              {pair.map(([id, label]) => (
+                <Box
+                  key={id}
+                  as="button"
+                  type="button"
+                  aria-pressed={tab === id}
+                  flex={1}
+                  minW={0}
+                  minH={{ base: "44px", md: "34px" }}
+                  py="5px"
+                  px="3px"
+                  borderRadius="md"
+                  fontSize="12px"
+                  fontWeight={600}
+                  userSelect="none"
+                  transition="all 0.15s var(--cx-ease-soft)"
+                  border="1px solid"
+                  borderColor={tab === id ? "brand.500" : "transparent"}
+                  bg={tab === id ? "accent.tint" : "transparent"}
+                  color={tab === id ? "brand.300" : "ink.muted"}
+                  _hover={tab === id ? undefined : { color: "ink.base" }}
+                  _focusVisible={{ outline: "2px solid", outlineColor: "brand.400", outlineOffset: "-2px" }}
+                  onClick={() => setTab(id)}
+                >
+                  {label}
+                </Box>
+              ))}
+            </Flex>
           ))}
-        </HStack>
+        </Flex>
       </Box>
 
       {/* Chat appearance settings — collapsed under one toggle button. */}
@@ -552,14 +566,8 @@ function ChatChannels({
       {dmRows.map(renderItem)}
 
       {visible.length === 0 && (
-        <Text px={4} py={2} fontSize="xs" color="ink.subtle">
-          {q
-            ? "No chats match your search."
-            : tab === "people"
-              ? "No one else in your org yet."
-              : tab === "groups"
-                ? "No groups yet — create one to start chatting."
-                : "No chats yet."}
+        <Text role="status" px={4} py={2} fontSize="xs" color="ink.subtle">
+          {emptyConversationLabel(tab, !!q)}
         </Text>
       )}
     </Flex>
