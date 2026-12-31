@@ -78,7 +78,7 @@ import ActivityBar, { Section, groupLabel } from "./ActivityBar";
 import ChatChannels, { ChatTarget } from "./ChatChannels";
 import { overviewThreads, viewedOverviewKey, ChatNotificationTarget } from "./chatOverviewScope";
 import { advanceVisibleRead, chatAccessLost, resolvedChatTarget } from "./chatSessionScope";
-import { ChatDraftBank } from "./chatDraftBank";
+import { ChatDraftBank, type DraftContext } from "./chatDraftBank";
 import {
   ConversationAlertModes,
   conversationAlertModeTightened,
@@ -399,16 +399,18 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
     (orgId == null || orgId === resolvedOrg)
       ? resolvedOrg
       : null;
+  const draftContext = useMemo<DraftContext | null>(() =>
+    overviewOrg != null && overviewViewer !== "unresolved"
+      ? { viewer: overviewViewer, orgId: overviewOrg, account: JSON.stringify([me.email, me.role]) }
+      : null,
+    [overviewOrg, overviewViewer, me.email, me.role]);
   useLayoutEffect(() => {
     // The accepted organization roster is the current navigation scope.
     // The bank also waits for a successful chat read before restoring text.
-    const context = overviewOrg != null && overviewViewer !== "unresolved"
-      ? { viewer: overviewViewer, orgId: overviewOrg, account: JSON.stringify([me.email, me.role]) }
-      : null;
-    chatDrafts.reconcile(context, target => target.kind === "group"
-      ? !!org?.groups.some(g => g.id === target.id && g.org_id === overviewOrg)
+    chatDrafts.reconcile(draftContext, target => target.kind === "group"
+      ? !!org?.groups.some(g => g.id === target.id && g.org_id === draftContext?.orgId)
       : !!org?.members.some(m => m.id === target.id));
-  }, [chatDrafts, overviewOrg, overviewViewer, me.email, me.role, org]);
+  }, [chatDrafts, draftContext, org]);
   const links = useFileLinkIntent(true, initialFileLink);
   const linkWorkspace = org?.workspaces.find(w => w.id === activeWsId);
   const linkGroupId = linkWorkspace?.group_id ?? (org?.groups.some(g => g.id === activeGroupId) ? activeGroupId : null);
@@ -2385,6 +2387,7 @@ function WorkspaceContents({ onOrgReadProblem, me, orgId, initialWorkspaceId, in
               onSelectGroup={selectGroupChat}
               dmUnread={dmUnread}
               dmPreview={dmPreview}
+              draftPresence={{ source: chatDrafts.presence, context: draftContext }}
               dmAt={
                 overview?.dms
                   ? Object.fromEntries(

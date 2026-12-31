@@ -6,7 +6,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const require=createRequire(import.meta.url);
 const { build }=require("esbuild");
-const { chromium }=(()=>{try{return require("playwright")}catch{return require("playwright-core")}})();
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const bundle=await build({
   absWorkingDir:root,bundle:true,write:false,jsx:"automatic",target:"es2022",
@@ -21,8 +20,9 @@ const bundle=await build({
     import {ChatDraftBank} from "./src/chatDraftBank";
     const me={id:1,name:"Sender",email:"sender@example.invalid",role:"user"};
     const peer={id:2,name:"Recipient",email:"recipient@example.invalid",role:"user"};
-    const drafts=new ChatDraftBank();
-    drafts.reconcile({viewer:me.email,orgId:5,account:me.email},
+    const drafts=new ChatDraftBank(),context={viewer:me.email,orgId:5,account:me.email};
+    globalThis.fixture.draftPresent=target=>drafts.presence.has(context,target);
+    drafts.reconcile(context,
       t=>(t.kind==="group"&&t.id===7)||(t.kind==="dm"&&t.id===2));
     function Fixture(){
       const [group,setGroup]=useState(true);
@@ -55,6 +55,10 @@ const bundle=await build({
     `}));
   }}],
 });
+if(process.argv.includes("--bundle-only")){
+  console.log("PASS: bundled actual composer and draft marker fixture");
+}else{
+const { chromium }=(()=>{try{return require("playwright")}catch{return require("playwright-core")}})();
 const browser=await chromium.launch({headless:true,...(process.env.CORTEX_TEST_CHROMIUM
   ? {executablePath:process.env.CORTEX_TEST_CHROMIUM}:{})});
 try {
@@ -81,7 +85,11 @@ try {
       const name="résumé.txt",markdown=`[${name}](/api/chat-image/11)`;
       const refBytes=new TextEncoder().encode(markdown).length;
       const ordinary="a".repeat(8000-refBytes);
+      const hasGroupDraft=()=>page.evaluate(()=>fixture.draftPresent({kind:"group",id:7}));
+      const hasDmDraft=()=>page.evaluate(()=>fixture.draftPresent({kind:"dm",id:2}));
       await composer.fill(ordinary);
+      assert.equal(await hasGroupDraft(),true);
+      assert.equal(await hasDmDraft(),false);
       assert.equal(await send.isDisabled(),false);
       await page.locator('input[type="file"]').setInputFiles({name,mimeType:"text/plain",buffer:Buffer.from("fixture")});
       await page.getByText("Shorten the message or remove an attachment reference before sending.",{exact:true}).waitFor();
@@ -96,6 +104,7 @@ try {
       assert.equal(await composer.inputValue(),ordinary);
       // Scope switch retains only the ordinary text, not the staged file.
       await dm.click();await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
+      assert.equal(await hasGroupDraft(),true);assert.equal(await hasDmDraft(),false);
       await group.click();await page.waitForFunction(expected=>document.querySelector("textarea")?.value===expected,ordinary);
       assert.equal(await send.isDisabled(),false);
       assert.equal(await page.getByText(name,{exact:true}).count(),0);
@@ -104,8 +113,11 @@ try {
       await composer.press("Enter");assert.equal(await page.evaluate(()=>globalThis.fixture.writes.length),0);
       const unicode="🧪".repeat(2000);
       await composer.fill(unicode+"🧪");assert.equal(await send.isDisabled(),true);
+      assert.equal(await hasGroupDraft(),false,"Oversized text is not retained");
       await composer.fill(unicode);assert.equal(await send.isDisabled(),false);
+      assert.equal(await hasGroupDraft(),true);
       await send.click();await page.waitForFunction(()=>globalThis.fixture.writes.length===1);
+      assert.equal(await hasGroupDraft(),false,"Deliberate send clears the retained draft");
       assert.deepEqual(await page.evaluate(()=>globalThis.fixture.writes),[{path:"/api/chat?group_id=7",body:unicode}]);
       await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
       // The smaller reply wire budget also blocks an excessive escaped body.
@@ -116,10 +128,17 @@ try {
       assert.equal(await page.getByRole("button",{name:"Send reply",exact:true}).isDisabled(),true);
       await composer.press("Enter");assert.equal(await page.evaluate(()=>globalThis.fixture.writes.length),1);
       await page.getByRole("button",{name:"Cancel reply",exact:true}).click();
+      await composer.fill("Discard fixture text");
+      assert.equal(await hasGroupDraft(),true);
+      await page.getByRole("button",{name:"Discard text draft",exact:true}).click();
+      assert.equal(await hasGroupDraft(),false);
+      assert.equal(await composer.inputValue(),"");
       await composer.fill("Scope-specific private draft");
+      assert.equal(await hasGroupDraft(),true);
       await dm.click();await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
       await page.evaluate(()=>{globalThis.fixture.denyGroup=true});
       await group.click();await page.getByText("This conversation is unavailable.",{exact:true}).waitFor();
+      assert.equal(await hasGroupDraft(),false,"Observed access denial clears the private marker");
       await page.evaluate(()=>{globalThis.fixture.denyGroup=false});
       await page.getByRole("button",{name:"Try again",exact:true}).click();
       await page.locator('[data-chat-row="1"]').waitFor();
@@ -130,3 +149,4 @@ try {
   }
   console.log("PASS: mounted byte budget, uploaded attachment reference, blocked Enter, scoped draft recovery/revocation, exact Unicode send and reply wire limit.");
 } finally {await browser.close();}
+}
