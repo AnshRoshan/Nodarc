@@ -41,6 +41,11 @@ const origin = "https://navigation.example.invalid";
 const start = origin + "/north-quarterly-plan";
 const progress = s => console.log("PASS " + s);
 const chat = page => page.getByRole("navigation",{name:"Conversations",exact:true});
+// Conversation buttons include their preview/sender and presence in their
+// accessible names. Match the exact rendered title, not a substring of that
+// composite name: a group preview may mention the same name as a DM title.
+const conversationRow = (page, title) => chat(page).getByRole("button")
+  .filter({has:page.getByText(title,{exact:true})});
 const files = page => page.getByRole("navigation",{name:"Files",exact:true});
 const file = (page, slug) => files(page).getByText(slug+".txt",{exact:true});
 const groupInput = page => page.getByPlaceholder("Message the group…",{exact:true});
@@ -84,7 +89,7 @@ async function showList(page){
 async function selectChat(page,kind,name){
   await showList(page);
   await chat(page).getByRole("button",{name:kind==="group"?"Groups":"People",exact:true}).click();
-  await chat(page).getByRole("button",{name}).click();
+  await conversationRow(page,name).click();
   await assertReady(page,kind==="group"?groupInput(page):dmInput(page));
 }
 async function refresh(page){
@@ -102,16 +107,16 @@ async function unreadFilterAcceptance(width, sidebarWidth) {
   const {context,page,errors,attempted}=await browserPage(width,sidebarWidth);
   try {
     await press(page.getByRole("button",{name:"Chat",exact:true}));
-    await selectChat(page,"group",/North space/);
+    await selectChat(page,"group","North space");
     await showList(page);
     await refresh(page);
     const nav=chat(page);
     const filters=nav.getByRole("group",{name:"Conversation filters",exact:true});
     const choose=label=>filters.getByRole("button",{name:label,exact:true});
-    const north=nav.getByRole("button",{name:/North space/});
-    const south=nav.getByRole("button",{name:/South space/});
-    const peer=nav.getByRole("button",{name:/Peer Example/});
-    const personal=nav.getByRole("button",{name:/Personal/});
+    const north=conversationRow(page,"North space");
+    const south=conversationRow(page,"South space");
+    const peer=conversationRow(page,"Peer Example");
+    const personal=conversationRow(page,"Personal");
     const markers=()=>page.evaluate(()=>Object.keys(localStorage)
       .filter(key=>key.startsWith("cortex-chat-read-v2:")).sort()
       .map(key=>[key,localStorage.getItem(key)]));
@@ -194,7 +199,7 @@ try {
           .some(b=>!b.disabled&&b.getAttribute("aria-pressed")===String(expected)),expected);
       };
       await press(page.getByRole("button",{name:"Chat",exact:true}));
-      await selectChat(page,"group",/North space/);
+      await selectChat(page,"group","North space");
       await pressed(false);
       assert.ok(await mute.evaluate(b=>b.getBoundingClientRect().right<=window.innerWidth+1));
       await change(page,[["g:10","North first alert",2],["g:20","South first alert",3]]);
@@ -216,9 +221,9 @@ try {
 
       // An independently selected DM is not muted. Inactive group unread
       // counts and passive inbox entries retain the muted activity.
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
       await showList(page);await chat(page).getByRole("button",{name:"Groups",exact:true}).click();
-      const north=chat(page).getByRole("button",{name:/North space/});
+      const north=conversationRow(page,"North space");
       assert.match(await north.textContent(),/North muted activity/);
       assert.equal(await north.getByText("7",{exact:true}).count(),1);
       await page.getByRole("button",{name:"Notifications",exact:true}).click();
@@ -226,9 +231,9 @@ try {
       await inbox.getByText("North muted activity",{exact:true}).waitFor();
       await inbox.getByRole("button",{name:"Close notifications",exact:true}).click();
       await inbox.waitFor({state:"hidden"});
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
       await mute.click();await pressed(true);
-      await selectChat(page,"group",/North space/);await pressed(true);
+      await selectChat(page,"group","North space");await pressed(true);
       await mute.click();await pressed(false);
       await refresh(page);
       assert.equal(await toast("North muted activity").count(),0,"unmute replayed a watermark");
@@ -264,13 +269,13 @@ try {
       // Both types of mute are in memory only; exact account switch reuses
       // the synthetic numeric viewer ID but starts an entirely fresh visit.
       await mute.click();await pressed(true);
-      await selectChat(page,"dm",/Peer Example/);await pressed(true);
+      await selectChat(page,"dm","Peer Example");await pressed(true);
       await page.evaluate(()=>window.qaFixture.switchAccount());
       // The existing global section preference restores the conversation
       // list, not the previous account's current mute state.
       await chat(page).waitFor();
-      await selectChat(page,"group",/North space/);await pressed(false);
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"group","North space");await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
       await mute.click();await pressed(true);
       await showList(page);
       await page.getByRole("button",{name:"Account",exact:true}).click();
@@ -280,21 +285,21 @@ try {
       // the explicit logout action already cleared the in-memory choices.
       // Existing draft purge closes a still-mounted desktop conversation,
       // so reopen via a different conversation before inspecting the DM.
-      await selectChat(page,"group",/North space/);await pressed(false);
-      await selectChat(page,"dm",/Peer Example/);await pressed(false);
+      await selectChat(page,"group","North space");await pressed(false);
+      await selectChat(page,"dm","Peer Example");await pressed(false);
 
       if(width===1280){
         // Exercise a genuine existing roster-loss path: the group details
         // read becomes unavailable when opening its membership panel.
-        await selectChat(page,"group",/South space/);await pressed(false);
+        await selectChat(page,"group","South space");await pressed(false);
         await mute.click();await pressed(true);
         await page.evaluate(()=>window.qaFixture.denyDetail(20,true));
         await page.getByRole("button",{name:"Switch space",exact:true}).click();
         await page.getByRole("button",{name:"South space actions",exact:true}).click();
         await page.getByRole("menuitem",{name:"Manage members…",exact:true}).click();
         await chat(page).getByRole("button",{name:"Groups",exact:true}).click();
-        await chat(page).getByRole("button",{name:/South space/}).waitFor({state:"detached"});
-        await selectChat(page,"group",/North space/);await pressed(false);
+        await conversationRow(page,"South space").waitFor({state:"detached"});
+        await selectChat(page,"group","North space");await pressed(false);
       }
       assert.equal(await page.evaluate(()=>Object.keys(localStorage).some(k=>/mute/i.test(k))),false);
       await noLeaks(page,errors,attempted);
