@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const require=createRequire(import.meta.url);
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
-const {build}=require("esbuild"),{chromium}=require("playwright");
+const {build}=require("esbuild");
 const bundle=await build({
   absWorkingDir:root,bundle:true,write:false,jsx:"automatic",target:"es2022",
   nodePaths:[dirname(dirname(require.resolve("react/package.json")))],
@@ -28,23 +28,31 @@ const bundle=await build({
     function App(){
       const [data,setData]=useState(snapshot(10,101,12,"First fixture"));
       const [viewing,setViewing]=useState(null);
+      const [scope,setScope]=useState(1);
+      window.setOverview=value=>setData(value);
+      window.switchScope=()=>{setScope(s=>s+1);setData({gs:null,gss:[],dms:[]});setViewing(null)};
       window.revoke=()=>setData({gs:null,dms:[],gss:[]});
       window.unavailable=()=>setData(null);
       window.refresh=()=>setData(old=>old?{...old}:old);
       window.next=(group,id,n,body)=>setData(snapshot(group,id,n,body));
       window.view=key=>setViewing(key);
-      return <ChakraProvider theme={theme}><div style={{display:"flex",justifyContent:"flex-end"}}>
-        <NotificationCenter me={me} members={members} overview={data} viewingKey={viewing}
+      return <ChakraProvider theme={theme}><div style={location.hash==="#rail"?{position:"absolute",bottom:8,left:8,display:"flex"}:{display:"flex",justifyContent:"flex-end"}}>
+        <NotificationCenter key={scope} me={me} members={members} overview={data} viewingKey={viewing}
           onNavigate={target=>window.navigations.push(target)}/>
         <button>Elsewhere</button>
       </div></ChakraProvider>;
     }
     createRoot(document.getElementById("root")).render(<App/>);`}
 });
+if (process.argv.includes("--bundle-only")) {
+  console.log(`Compiled mounted inbox fixture (${bundle.outputFiles[0].text.length} chars); browser not run.`);
+  process.exit(0);
+}
+const {chromium}=require("playwright");
 const browser=await chromium.launch({headless:true,
   ...(process.env.NODARC_TEST_CHROMIUM?{executablePath:process.env.NODARC_TEST_CHROMIUM}:{})});
-try {
-  const page=await browser.newPage({viewport:{width:390,height:600},serviceWorkers:"block"});
+async function setup(width, touch = false, rail = false) {
+  const page=await browser.newPage({viewport:{width,height:600},hasTouch:touch,serviceWorkers:"block"});
   page.setDefaultTimeout(6000);
   const errors=[],network=[];page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",route=>{
@@ -53,15 +61,26 @@ try {
     network.push(route.request().url());return route.abort();
   });
   await page.routeWebSocket("**/*",ws=>ws.close());
-  await page.goto("https://inbox.example.invalid/");
+  await page.goto("https://inbox.example.invalid/"+(rail?"#rail":""));
   await page.addScriptTag({content:bundle.outputFiles[0].text});
+  return {page,errors,network};
+}
+try {
+  const {page,errors,network}=await setup(390);
   const trigger=page.getByRole("button",{name:"Notifications",exact:true});
   const popup=page.getByRole("dialog",{name:"Notifications",exact:true});
   const close=popup.getByRole("button",{name:"Close notifications",exact:true});
   const clear=popup.getByRole("button",{name:"Clear notifications",exact:true});
+  const filter=popup.getByRole("checkbox",{name:"Mentions only",exact:true});
   const entry=label=>popup.getByRole("button",{name:new RegExp(label)});
   const key=k=>page.keyboard.press(k);
-  const focused=async loc=>assert.ok(await loc.evaluate(el=>el===document.activeElement));
+  // Chakra initial/return focus may settle on the animation frame. Keep the
+  // exact focus destination assertion rather than relying on a fixed delay.
+  const focused=async loc=>{
+    const handle=await loc.elementHandle();
+    await page.waitForFunction(el=>el===document.activeElement,handle);
+  };
+  const tabToEntry=async label=>{await key("Tab");await focused(filter);await key("Tab");await focused(entry(label));};
   const description=()=>trigger.evaluate(el=>el.getAttribute("aria-describedby")?.split(/\s+/)
     .map(id=>document.getElementById(id)?.textContent.trim()).filter(Boolean).join(" "));
   const navigations=()=>page.evaluate(()=>window.navigations);
@@ -70,7 +89,7 @@ try {
   assert.equal(await trigger.getByText("9+",{exact:true}).getAttribute("aria-hidden"),"true");
   await key("Tab");await focused(trigger);await key("Enter");
   await popup.waitFor();await focused(close);
-  await key("Tab");await focused(entry("First fixture"));
+  await tabToEntry("First fixture");
   await page.evaluate(()=>window.revoke());
   assert.equal(await entry("First fixture").count(),0);await focused(close);
   assert.match(await description(),/0 unread messages/);
@@ -85,7 +104,7 @@ try {
   await page.evaluate(()=>window.refresh());assert.equal(await entry("Clear fixture").count(),0);
   assert.deepEqual(await navigations(),[]);
   await page.evaluate(()=>window.next(20,202,4,"Viewing fixture"));
-  await entry("Viewing fixture").waitFor();await key("Tab");await focused(entry("Viewing fixture"));
+  await entry("Viewing fixture").waitFor();await tabToEntry("Viewing fixture");
   await page.evaluate(()=>window.view("g:20"));await focused(close);
   assert.equal(await entry("Viewing fixture").count(),0);assert.match(await description(),/0 unread messages/);
   assert.deepEqual(await navigations(),[]);
@@ -97,17 +116,109 @@ try {
   // notification. No other action navigates or marks anything read.
   await key("Space");await popup.waitFor({state:"hidden"});await focused(trigger);
   await page.evaluate(()=>window.next(30,301,1,"Navigate fixture"));
-  await key("Enter");await popup.waitFor();await focused(close);await key("Tab");await focused(entry("Navigate fixture"));
+  await key("Enter");await popup.waitFor();await focused(close);await tabToEntry("Navigate fixture");
   await key("Enter");await popup.waitFor({state:"hidden"});
   assert.deepEqual(await navigations(),[{kind:"group",groupId:30}]);
   await focused(trigger);await key("Enter");await popup.waitFor();await key("Escape");
   await popup.waitFor({state:"hidden"});await focused(trigger);
   await page.evaluate(()=>window.next(40,401,1,"Leave inbox fixture"));
-  await key("Enter");await popup.waitFor();await focused(close);await key("Tab");await focused(entry("Leave inbox fixture"));
+  await key("Enter");await popup.waitFor();await focused(close);await tabToEntry("Leave inbox fixture");
   await key("Tab");await popup.waitFor({state:"hidden"});
   const elsewhere=page.getByRole("button",{name:"Elsewhere",exact:true});await focused(elsewhere);
   await page.evaluate(()=>window.revoke());await focused(elsewhere);
   assert.deepEqual(await navigations(),[{kind:"group",groupId:30}]);
   assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
+  await page.close();
   console.log("Passed: accessible count, keyboard inbox close/clear, focus recovery for pruned/read events, explicit navigation and zero network/implicit actions.");
+
+  for (const width of [320,390,1280]) {
+    const touch=width<768;
+    const {page,errors,network}=await setup(width,touch,touch);
+    const trigger=page.getByRole("button",{name:"Notifications",exact:true});
+    const popup=page.getByRole("dialog",{name:"Notifications",exact:true});
+    const close=popup.getByRole("button",{name:"Close notifications",exact:true});
+    const clear=popup.getByRole("button",{name:"Clear notifications",exact:true});
+    const filter=popup.getByRole("checkbox",{name:"Mentions only",exact:true});
+    const entry=label=>popup.getByRole("button",{name:new RegExp(label)});
+    const description=()=>trigger.evaluate(el=>el.getAttribute("aria-describedby")?.split(/\s+/)
+      .map(id=>document.getElementById(id)?.textContent.trim()).filter(Boolean).join(" "));
+    const group=(group_id,last_id,unread,body)=>({group_id,last_id,unread,body,last_sender:2,at:1700000000});
+    const mentioned=group(50,501,1,"Mention fixture @fixture-own");
+    const broadcast=group(60,601,2,"Broadcast fixture @everyone");
+    const normal=group(70,701,3,"Ordinary group fixture");
+    const dm={peer_id:2,last_id:801,unread:2,body:"Ordinary DM fixture",last_sender:2,at:1700000000};
+    const set= (gss,dms)=>page.evaluate(value=>window.setOverview(value),{gs:null,gss,dms});
+    const nav=()=>page.evaluate(()=>window.navigations);
+    const focused=async node=>{const handle=await node.elementHandle();await page.waitForFunction(el=>el===document.activeElement,handle);};
+    const key=k=>page.keyboard.press(k);
+    const toggle=async()=>{
+      if(touch) await filter.locator("..").tap();
+      else {await filter.focus();await key("Space");}
+    };
+
+    await trigger.waitFor();await set([mentioned,broadcast,normal],[dm]);
+    await trigger.click();await popup.waitFor();
+    await popup.getByText("4 of 4 saved",{exact:true}).waitFor();
+    assert.equal(await filter.isChecked(),false);
+    assert.match(await description(),/8 unread messages/);
+    // Actual open popover and touch target must fit the narrow viewport,
+    // including the bottom-left rail placement used by the workspace.
+    await page.waitForFunction(()=>{
+      const el=document.querySelector('[role="dialog"][aria-label="Notifications"]');
+      const r=el?.getBoundingClientRect();
+      return !!r && r.width>0 && r.height>0 && r.left>=-1 && r.top>=-1 &&
+        r.right<=innerWidth+1 && r.bottom<=innerHeight+1;
+    });
+    const rect=await filter.locator("..").boundingBox();
+    assert.ok(rect && rect.height>=(touch?44:32),`filter hit area at ${width}`);
+    assert.match(await filter.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),
+      /saved message previews, not full history/);
+    await toggle();
+    await popup.getByText("2 of 4 saved",{exact:true}).waitFor();
+    assert.equal(await filter.isChecked(),true);
+    await entry("Mention fixture").waitFor();await entry("Broadcast fixture").waitFor();
+    assert.equal(await entry("Ordinary group fixture").count(),0);
+    assert.equal(await entry("Ordinary DM fixture").count(),0);
+    assert.equal(await clear.count(),0,"filtered view cannot clear hidden entries");
+    assert.match(await description(),/8 unread messages/);
+    assert.deepEqual(await nav(),[]);
+    await filter.focus();await key("Tab");await focused(entry("Mention fixture"));
+    // A revoked focus target is pruned even while filtering.
+    await set([broadcast,normal],[dm]);await entry("Mention fixture").waitFor({state:"detached"});await focused(close);
+    assert.match(await description(),/7 unread messages/);
+    await set([normal],[dm]);
+    await popup.getByText("No saved mentions",{exact:true}).waitFor();
+    await popup.getByText("0 of 2 saved",{exact:true}).waitFor();
+    assert.match(await description(),/5 unread messages/);
+    assert.deepEqual(await nav(),[]);
+    await toggle();await popup.getByText("2 of 2 saved",{exact:true}).waitFor();
+    await entry("Ordinary group fixture").waitFor();await entry("Ordinary DM fixture").waitFor();
+    await clear.waitFor();
+    assert.match(await description(),/5 unread messages/);
+    await toggle();await popup.getByText("No saved mentions",{exact:true}).waitFor();
+    // Closing never changes the ledger nor persists a view filter. Assert
+    // real DOM hiding separately from the ARIA locator's hidden filtering.
+    const rawPopup=page.locator('[role="dialog"][aria-label="Notifications"]');
+    await filter.focus();await key("Escape");await popup.waitFor({state:"hidden"});
+    await rawPopup.waitFor({state:"hidden"});
+    assert.equal(await rawPopup.evaluate(el=>getComputedStyle(el).display),"none");
+    assert.equal(await rawPopup.locator('input[type="checkbox"]').isDisabled(),true);
+    await focused(trigger);
+    await trigger.click();await popup.getByText("2 of 2 saved",{exact:true}).waitFor();
+    assert.equal(await filter.isChecked(),false);
+    await entry("Ordinary group fixture").waitFor();await entry("Ordinary DM fixture").waitFor();
+    assert.deepEqual(await nav(),[]);
+    // A scope remount discards the active transient filter and all previous entries.
+    await toggle();await popup.getByText("0 of 2 saved",{exact:true}).waitFor();
+    await page.evaluate(()=>window.switchScope());
+    await popup.waitFor({state:"hidden"});await trigger.click();
+    await popup.getByText("0 of 0 saved",{exact:true}).waitFor();
+    assert.equal(await filter.isChecked(),false);
+    assert.equal(await entry("Ordinary group fixture").count(),0);
+    assert.equal(await entry("Ordinary DM fixture").count(),0);
+    assert.deepEqual(await nav(),[]);
+    assert.deepEqual(await page.evaluate(()=>window.requests),[]);assert.deepEqual(network,[]);assert.deepEqual(errors,[]);
+    await page.close();
+    console.log(`Passed: loaded mention-only filter, unchanged unread count/ledger, prune, close/reset, scope and layout at ${width}px; zero network or navigation.`);
+  }
 } finally {await browser.close()}

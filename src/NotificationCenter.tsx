@@ -15,7 +15,7 @@ import {
   VisuallyHidden,
   useDisclosure,
 } from "@chakra-ui/react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   VscBell,
   VscBellDot,
@@ -87,8 +87,11 @@ export default function NotificationCenter({
 }: Props) {
   const [history, setHistory] = useState(() => emptyNotificationLedger<NotificationEvent>());
   const { isOpen, onOpen, onClose } = useDisclosure();
+  const [mentionsOnly, setMentionsOnly] = useState(false);
   const countId = useId();
+  const filterHintId = useId();
   const clearHintId = useId();
+  const triggerButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const lastInboxFocus = useRef<HTMLElement | null>(null);
 
@@ -115,6 +118,11 @@ export default function NotificationCenter({
 
   const threads = overview ? overviewThreads(overview) : [];
   const visibleEvents = visibleInboxEvents(history.events, overview, viewingKey);
+  // Filter only the already-admitted in-memory ledger; this is not a mention
+  // search or a change to delivery preferences, unread counts or watermarks.
+  const shownEvents = mentionsOnly
+    ? visibleEvents.filter(event => event.isMention)
+    : visibleEvents;
   const totalUnread = threads.reduce(
     (sum, { key, summary }) => sum + (key === viewingKey ? 0 : summary.unread), 0,
   );
@@ -131,19 +139,37 @@ export default function NotificationCenter({
     if (prior && !prior.isConnected && document.activeElement === document.body) {
       closeButton.current?.focus({ preventScroll: true });
     }
-  }, [isOpen, visibleEvents]);
+  }, [isOpen, shownEvents]);
+
+  function closeInbox() {
+    setMentionsOnly(false);
+    onClose();
+  }
+
+  // Intentional close (including Escape and opening a conversation) has a
+  // known destination. Do not rely on a motion timeout or steal focus back
+  // after an ordinary Tab or outside pointer interaction.
+  function dismissInbox() {
+    triggerButton.current?.focus({ preventScroll: true });
+    closeInbox();
+  }
+
+  function escapeInbox(event: KeyboardEvent) {
+    if (!isOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissInbox();
+  }
 
   function navigateTo(evt: NotificationEvent) {
-    // Keep focus on a mounted inbox control while closing. The selected event
-    // is removed in this commit, and Popover can restore its trigger only
-    // while focus still belongs to the inbox.
-    closeButton.current?.focus({ preventScroll: true });
-    onClose();
+    dismissInbox();
     setHistory(prior => ({ ...prior, events: prior.events.filter(e => e.id !== evt.id) }));
     onNavigate(evt.target);
   }
 
   function clearAll() {
+    // A view filter never authorizes clearing notifications hidden by it.
+    if (mentionsOnly) return;
     // The clear button disappears when its last saved event is removed.
     closeButton.current?.focus({ preventScroll: true });
     setHistory(prior => ({ ...prior, events: [] }));
@@ -154,9 +180,10 @@ export default function NotificationCenter({
     <Popover
       isOpen={isOpen}
       onOpen={onOpen}
-      onClose={onClose}
+      onClose={closeInbox}
       placement="bottom-end"
       initialFocusRef={closeButton}
+      closeOnEsc={false}
     >
       <VisuallyHidden id={countId}>
         {!overview ? "Unread notifications unavailable" : `${totalUnread} unread ${totalUnread === 1 ? "message" : "messages"}`}
@@ -164,7 +191,9 @@ export default function NotificationCenter({
       <Tooltip label="Notifications" openDelay={300}>
         <PopoverTrigger>
           <IconButton
+            ref={triggerButton}
             aria-label="Notifications"
+            onKeyDown={escapeInbox}
             aria-describedby={countId}
             icon={
               <Box position="relative" boxSize="20px" display="flex" alignItems="center" justifyContent="center">
@@ -210,7 +239,14 @@ export default function NotificationCenter({
         aria-label="Notifications"
         w="min(380px, calc(100vw - 16px))"
         maxH="70vh"
+        display="flex"
+        flexDirection="column"
+        // Chakra's motion layer can retain closed children. A closed filter
+        // must not leave native input/row tab stops in an invisible panel.
+        style={isOpen ? undefined : { display: "none" }}
+        aria-hidden={!isOpen || undefined}
         overflow="hidden"
+        onKeyDown={escapeInbox}
         onFocusCapture={(event) => {
           if (event.target instanceof HTMLElement) lastInboxFocus.current = event.target;
         }}
@@ -229,6 +265,7 @@ export default function NotificationCenter({
           borderBottom="1px solid"
           borderColor="surface.border"
           bg="surface.panel2"
+          flexShrink={0}
         >
           <Flex align="center" gap={2}>
             <Text textStyle="eyebrow">Notifications</Text>
@@ -239,10 +276,10 @@ export default function NotificationCenter({
             )}
           </Flex>
           <Flex align="center" gap={1}>
-            {visibleEvents.length > 0 && (
+            {!mentionsOnly && visibleEvents.length > 0 && (
               <>
                 <VisuallyHidden id={clearHintId}>
-                  Clears saved notifications without marking messages read.
+                  Clears all saved notifications without marking messages read.
                 </VisuallyHidden>
                 <IconButton
                   aria-label="Clear notifications"
@@ -264,20 +301,39 @@ export default function NotificationCenter({
               variant="ghost"
               color="ink.subtle"
               _hover={{ color: "ink.base", bg: "surface.hover" }}
-              onClick={onClose}
+              onClick={dismissInbox}
             />
           </Flex>
         </Flex>
-        <PopoverBody p={0} overflowY="auto" maxH="calc(70vh - 50px)">
-          {visibleEvents.length === 0 ? (
+        <Box px={4} pt={1} pb={2} flexShrink={0} borderBottomWidth="1px" borderColor="surface.border">
+          <Flex align="center" justify="space-between" gap={2} flexWrap="wrap">
+            <Flex as="label" align="center" gap={2} minH={{ base: "44px", md: "32px" }}
+              cursor="pointer" borderRadius="md" _focusWithin={{ bg: "surface.hover" }}>
+              <input type="checkbox" checked={mentionsOnly} disabled={!isOpen}
+                aria-describedby={filterHintId}
+                style={{ accentColor: "var(--chakra-colors-brand-400)" }}
+                onChange={event => setMentionsOnly(event.target.checked)} />
+              <Text as="span" fontSize="sm">Mentions only</Text>
+            </Flex>
+            <Text role="status" fontSize="xs" color="ink.muted">
+              {shownEvents.length} of {visibleEvents.length} saved
+            </Text>
+          </Flex>
+          <Text id={filterHintId} fontSize="xs" color="ink.muted">
+            Detected mentions in saved message previews, not full history.
+            {mentionsOnly && visibleEvents.length > 0 && " Turn off to clear all notifications."}
+          </Text>
+        </Box>
+        <PopoverBody p={0} overflowY="auto" flex="1 1 auto" minH={0}>
+          {shownEvents.length === 0 ? (
             <EmptyState
               icon={<Icon as={VscMailRead} fontSize="20px" />}
-              title={!overview ? "Notifications unavailable" : totalUnread > 0 ? "No saved notifications" : "All caught up"}
-              hint={!overview ? "Waiting for the current workspace." : "Mentions and new threads show up here while you are working elsewhere."}
+              title={!overview ? "Notifications unavailable" : mentionsOnly ? "No saved mentions" : totalUnread > 0 ? "No saved notifications" : "All caught up"}
+              hint={!overview ? "Waiting for the current workspace." : mentionsOnly ? "Turn off Mentions only to see other saved notifications." : "Mentions and new threads show up here while you are working elsewhere."}
             />
           ) : (
             <VStack align="stretch" spacing={0} className="cx-stagger">
-              {visibleEvents.map((evt) => (
+              {shownEvents.map((evt) => (
                 <Flex
                   key={evt.id}
                   as="button"
