@@ -1,8 +1,10 @@
 import { Box, Button, Flex, FormControl, FormLabel, Input, Modal, ModalBody,
-  ModalCloseButton, ModalContent, ModalHeader, ModalOverlay, Text } from "@chakra-ui/react";
+  ModalCloseButton, ModalContent, ModalHeader, ModalOverlay, Select, Text } from "@chakra-ui/react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import type { SearchContextView } from "./chatSearchContext";
 import type { ChatSearchView } from "./chatSearchController";
+import { EMPTY_MATCH_FILTERS, fetchedSenderLabels, filterFetchedMatches, searchAuthorLabel,
+  searchTimestamp, type FetchedMatchFilters } from "./chatSearchFilters";
 
 type Props = {
   children?: ReactNode;
@@ -20,6 +22,24 @@ type Props = {
 export default function ConversationSearch({ children, view, context, openContext, closeContext, submit, older, close }: Props) {
   const [term, setTerm] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filters, setFilters] = useState<FetchedMatchFilters>(EMPTY_MATCH_FILTERS);
+  const hits = view?.results ?? [];
+  const filtered = filterFetchedMatches(hits, filters);
+  const labels = fetchedSenderLabels(hits);
+  const activeFilters = Boolean(filters.sender || filters.from || filters.through);
+  const hasSearch = view?.query != null;
+  function updateFilters(next: FetchedMatchFilters) {
+    if (context?.hit != null && !filterFetchedMatches(hits, next).results.some(hit => hit.id === context.hit))
+      closeContext();
+    setFilters(next);
+  }
+  function runSearch(e: FormEvent) {
+    e.preventDefault();
+    setFilters(EMPTY_MATCH_FILTERS);
+    closeContext();
+    submit(term);
+  }
   return (
     <Modal isOpen onClose={close} initialFocusRef={input} size="lg" scrollBehavior="inside">
       <ModalOverlay />
@@ -27,7 +47,7 @@ export default function ConversationSearch({ children, view, context, openContex
         <ModalHeader>Search this conversation</ModalHeader>
         <ModalCloseButton />
         <ModalBody pb={5}>
-          <Box as="form" onSubmit={(e: FormEvent) => { e.preventDefault(); submit(term); }}>
+          <Box as="form" onSubmit={runSearch}>
             <FormControl>
               <FormLabel htmlFor="cx-conversation-search">Words to find</FormLabel>
               <Flex gap={2}>
@@ -38,15 +58,58 @@ export default function ConversationSearch({ children, view, context, openContex
             </FormControl>
           </Box>
           {children}
-          <Text role="status" mt={3} fontSize="sm" color="ink.muted">
-            {view?.status === "loading" ? "Searching…" : view?.message ??
-              (view?.status === "ready" ? `${view.results.length} matches in the messages searched.` : "")}
-          </Text>
-          {view && view.results.length > 0 && (
+          {hasSearch && <Box mt={3}>
+            <Button type="button" size="sm" variant="link" aria-expanded={filterOpen}
+              aria-controls={filterOpen ? "cx-search-fetched-filters" : undefined}
+              onClick={() => setFilterOpen(open => !open)}>
+              Filter fetched matches{activeFilters ? " (active)" : ""}
+            </Button>
+            {filterOpen && <Box id="cx-search-fetched-filters" mt={2}>
+              <Text fontSize="xs" color="ink.muted" mb={2}>
+                Filters apply only to fetched matches; dates use your local time. Senders with the same display name are grouped.
+              </Text>
+              <FormControl>
+                <FormLabel htmlFor="cx-search-sender" fontSize="sm" mb={1}>Sender label</FormLabel>
+                <Select id="cx-search-sender" value={filters.sender}
+                  onChange={e => updateFilters({ ...filters, sender: e.target.value })}>
+                  <option value="">Any sender</option>
+                  {filters.sender && !labels.includes(filters.sender) &&
+                    <option value={filters.sender}>{filters.sender} (not in fetched matches)</option>}
+                  {labels.map(label => <option key={label} value={label}>{label}</option>)}
+                </Select>
+              </FormControl>
+              <Flex gap={2} direction={{ base: "column", sm: "row" }} mt={2}>
+                <FormControl minW={0} isInvalid={Boolean(filtered.error)}>
+                  <FormLabel htmlFor="cx-search-from" fontSize="sm" mb={1}>From date</FormLabel>
+                  <Input id="cx-search-from" type="date" value={filters.from}
+                    onChange={e => updateFilters({ ...filters, from: e.target.value })} />
+                </FormControl>
+                <FormControl minW={0} isInvalid={Boolean(filtered.error)}>
+                  <FormLabel htmlFor="cx-search-through" fontSize="sm" mb={1}>Through date</FormLabel>
+                  <Input id="cx-search-through" type="date" value={filters.through}
+                    onChange={e => updateFilters({ ...filters, through: e.target.value })} />
+                </FormControl>
+              </Flex>
+              {activeFilters && <Button type="button" size="sm" variant="ghost" mt={1}
+                onClick={() => updateFilters(EMPTY_MATCH_FILTERS)}>Clear filters</Button>}
+            </Box>}
+          </Box>}
+          <Box role="status" mt={3} fontSize="sm" color="ink.muted">
+            {view?.status === "loading" ? <Text>Searching…</Text> : view?.message && <Text>{view.message}</Text>}
+            {view && hasSearch && <Text>{filtered.results.length} of {hits.length} fetched {hits.length === 1 ? "match" : "matches"} · {view.searchedMessages} {view.searchedMessages === 1 ? "message" : "messages"} searched.{view.hasMore && hits.length > 0 ? " Older messages may still contain matches." : ""}</Text>}
+            {filtered.error && <Text color="state.bad">{filtered.error}</Text>}
+            {!filtered.error && activeFilters && hits.length > 0 && filtered.results.length === 0 &&
+              <Text>No fetched matches fit these filters.</Text>}
+          </Box>
+          {filtered.results.length > 0 && (
             <Box as="ol" aria-label="Search matches" listStyleType="none" m={0} p={0}>
-              {view.results.map(hit => (
-                <Box key={hit.id} as="li" borderBottomWidth="1px" borderColor="surface.border" py={2}>
-                  <Text fontSize="xs" color="ink.muted">{hit.author || "Member"}</Text>
+              {filtered.results.map(hit => {
+                const timestamp = searchTimestamp(hit.created_at);
+                return <Box key={hit.id} as="li" borderBottomWidth="1px" borderColor="surface.border" py={2}>
+                  <Flex justify="space-between" gap={2} flexWrap="wrap" fontSize="xs" color="ink.muted">
+                    <Text overflowWrap="anywhere">{searchAuthorLabel(hit)}</Text>
+                    {timestamp ? <Text as="time" dateTime={timestamp.iso}>{timestamp.label}</Text> : <Text>Date unavailable</Text>}
+                  </Flex>
                   <Text whiteSpace="pre-wrap" overflowWrap="anywhere">
                     {hit.excerpt_before ? "…" : ""}{hit.excerpt}{hit.excerpt_after ? "…" : ""}
                   </Text>
@@ -80,8 +143,8 @@ export default function ConversationSearch({ children, view, context, openContex
                       </>}
                     </Box>
                   )}
-                </Box>
-              ))}
+                </Box>;
+              })}
             </Box>
           )}
           {view?.hasMore && <Button size="sm" variant="ghost" mt={2} onClick={older}
