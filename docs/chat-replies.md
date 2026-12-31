@@ -85,3 +85,18 @@ add a composer button, send a real message by itself, or change plain chat.
 Synthetic tests cover exact scoped source selection, marker/DM organization,
 body/wire limits, one-shot delivery, missing parent, ambiguous acknowledgement,
 scope revocation and cancellation. The composer locks ambiguous delivery until the user refreshes the original conversation.
+
+## Loaded reply navigation
+
+Open **Search this conversation → Replies in loaded messages** to inspect
+connected branches of replies already in the current chat timeline. Only
+valid earlier-parent edges between currently loaded, unique message IDs
+are shown. Counts are for the loaded snapshot, not the complete conversation.
+The view lists up to 50 recently active loaded branches and up to 50
+chronological loaded messages per branch. It displays author labels,
+timestamps, direct-reply counts and message IDs, not copied message bodies.
+Missing/deleted/unloaded parents are not fetched and an earlier parent may
+exist outside the first loaded message. Choose a message to close search and
+focus its current timeline row after independently revalidating the branch,
+edge and conversation. No history paging, network request, follow/mute,
+notification or read-marker mutation is performed by this navigator.
