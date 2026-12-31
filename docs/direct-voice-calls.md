@@ -23,7 +23,11 @@ as authorization. Status responses contain no mailbox events. The server's
 `accepted` state confirms mutual signaling consent, not that media connected.
 
 `POST` to the same URL requires `X-Cortex-Call-Action: 1`; use the existing
-same-origin encrypted envelope when available. Action bodies:
+same-origin encrypted envelope when available. The voice endpoint checks the
+actual 64 KiB body limit before parsing, admits only the exact borrowed
+base64 `iv`/`ct` schema and valid-length P-256/nonce/ciphertext fields, and
+checks the decrypted byte limit and typed action fields. AES-GCM failure never
+falls back to plaintext. Action bodies:
 
 - `invite` + `consent: "direct-voice-ip-v1"`: start one ringing invitation.
 - `accept` + exact `id` + same consent: accept as current callee and bind session.

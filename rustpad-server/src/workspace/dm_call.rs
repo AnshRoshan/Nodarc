@@ -4,10 +4,11 @@
 
 use super::{epk_header, err, now_secs, polls::no_store, with_db};
 use crate::{auth::{DatabaseBusy, Forbidden, Unauthorized, SESSION_COOKIE}, crypto, database::Database};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, VecDeque}, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::{HashMap, VecDeque}, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 use warp::{http::StatusCode, reply::Response, Filter, Rejection};
 
@@ -41,6 +42,72 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all="snake_case")]
 enum Kind { Offer, Answer, Candidate }
+
+// The existing browser sends simple JSON.stringify output containing two
+// canonical base64 strings. A borrowed, exact schema rejects any other field
+// or value type, as well as non-borrowable escaped string representations.
+// No general-purpose object tree or unconstrained user-selected type.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceEnvelope<'a> { iv: &'a str, ct: &'a str }
+
+fn valid_call_id(id: &str) -> bool {
+    id.len()==64 && id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+}
+
+impl Action {
+    // Defense in depth after bounded typed parsing, before call state mutation.
+    // Full signal grammar and phase/participant checks still apply later.
+    fn valid_fields(&self) -> bool {
+        match self {
+            Self::Invite{consent} => consent==CONSENT,
+            Self::Accept{id,consent} => valid_call_id(id)&&consent==CONSENT,
+            Self::Decline{id}|Self::Cancel{id}|Self::Hangup{id} => valid_call_id(id),
+            Self::Poll{id,cursor} => valid_call_id(id)&&(*cursor as usize)<=MAX_EVENTS,
+            Self::Signal{id,kind,payload} => valid_call_id(id)&&!payload.is_empty()&&
+                payload.len()<=match kind { Kind::Offer|Kind::Answer=>MAX_SDP, Kind::Candidate=>MAX_CANDIDATE },
+        }
+    }
+}
+
+/// Only called after the current session, expected viewer, and same-org DM
+/// context have been resolved. Validate actual byte lengths at the parse
+/// boundaries (not merely the HTTP Content-Length header). Keep the existing
+/// encrypted `{iv,ct}` wire and shared AES-GCM implementation. If an EPK was
+/// supplied, any bad envelope or failed authentication is an error, never a
+/// fallback to plaintext. The pre-existing no-EPK typed dev path is unchanged.
+fn decode_call_action(epk: &Option<String>, body: &[u8]) -> Option<Action> {
+    if body.is_empty() || body.len()>MAX_BODY as usize { return None; }
+    let clear: Cow<'_, [u8]> = match epk {
+        Some(epk) => {
+            // Bound the SEC1 key before decoding. The normal browser sends
+            // uncompressed P-256; retain the existing compressed form too.
+            let epk=epk.trim();
+            if !matches!(epk.len(),44|88) { return None; }
+            let key=B64.decode(epk).ok()?;
+            let sec1=match key.len() {65=>key[0]==4,33=>matches!(key[0],2|3),_=>false};
+            if !sec1 { return None; }
+            let envelope: VoiceEnvelope<'_>=serde_json::from_slice(body).ok()?;
+            if envelope.iv.len()!=16 || envelope.ct.len()<24 || envelope.ct.len()>MAX_BODY as usize {
+                return None;
+            }
+            let nonce=B64.decode(envelope.iv).ok()?;
+            if nonce.len()!=12 {return None;}
+            let ciphertext=B64.decode(envelope.ct).ok()?;
+            if ciphertext.len()<16 || ciphertext.len()>MAX_BODY as usize {return None;}
+            // The shared primitive independently checks the curve point,
+            // nonce, and GCM authentication; this endpoint adds a stricter
+            // shape and byte limits before calling it.
+            Cow::Owned(crypto::keys().open(epk,&crypto::Envelope{
+                iv:envelope.iv.to_owned(), ct:envelope.ct.to_owned(),
+            })?)
+        }
+        None => Cow::Borrowed(body),
+    };
+    if clear.is_empty() || clear.len()>MAX_BODY as usize { return None; }
+    let action: Action=serde_json::from_slice(clear.as_ref()).ok()?;
+    action.valid_fields().then_some(action)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Pair { org: i64, low: i64, high: i64 }
@@ -235,7 +302,7 @@ async fn mutate(query:Query,cookie:Option<String>,db:Database,registry:Registry,
     // availability while holding a shared authorization gate.
     let mut registry=registry.lock().await;let _access=crate::access_gate().read().await;
     let ctx=context(&db,&digest,&query,expected).await?;
-    let Some(action)=crypto::open_request(&epk,&body).and_then(|raw|serde_json::from_slice::<Action>(&raw).ok())else{return Ok(invalid());};
+    let Some(action)=decode_call_action(&epk,&body)else{return Ok(invalid());};
     refresh_pair(&mut registry,&db,ctx.pair).await?;
     match action {
         Action::Invite{consent}=>{
@@ -334,6 +401,84 @@ mod tests {
     fn ice()->String{json!({"candidate":"candidate:fixture 1 udp 1 fixture.local 9 typ host","sdpMid":"0","sdpMLineIndex":0}).to_string()}
     fn signal(id:&str,kind:&str,payload:&str)->Value{json!({"action":"signal","id":id,"kind":kind,"payload":payload})}
     fn poll(id:&str,cursor:u32)->Value{json!({"action":"poll","id":id,"cursor":cursor})}
+
+    fn fixture_epk(compressed: bool) -> String {
+        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        let private = p256::SecretKey::random(&mut rand::thread_rng());
+        B64.encode(private.public_key().to_encoded_point(compressed).as_bytes())
+    }
+
+    #[test]
+    fn voice_request_decoder_accepts_normal_typed_encrypted_and_dev_shapes() {
+        let raw = serde_json::to_vec(&invite()).unwrap();
+        assert!(matches!(decode_call_action(&None,&raw),Some(Action::Invite{consent}) if consent==CONSENT));
+        // Browser WebCrypto sends an uncompressed raw P-256 public key. The
+        // previously accepted compressed form also remains compatible.
+        for compressed in [false,true] {
+            let epk=fixture_epk(compressed);
+            assert_eq!(epk.len(),if compressed{44}else{88});
+            let envelope=crypto::keys().seal(&epk,&raw).unwrap();
+            assert_eq!(envelope.iv.len(),16);
+            let body=serde_json::to_vec(&envelope).unwrap();
+            assert!(matches!(decode_call_action(&Some(epk),&body),Some(Action::Invite{consent}) if consent==CONSENT));
+        }
+    }
+
+    #[test]
+    fn voice_request_decoder_checks_normal_wire_schema_and_sizes() {
+        let id="a".repeat(64);
+        for malformed in [
+            json!({"action":"invite","consent":CONSENT,"extra":true}),
+            json!({"action":"accept","id":"not a call ID","consent":CONSENT}),
+            json!({"action":"poll","id":id,"cursor":MAX_EVENTS+1}),
+            json!({"action":"signal","id":id,"kind":"offer","payload":"x".repeat(MAX_SDP+1)}),
+        ] {
+            assert!(decode_call_action(&None,&serde_json::to_vec(&malformed).unwrap()).is_none());
+        }
+        assert!(decode_call_action(&None,&[]).is_none());
+        assert!(decode_call_action(&None,&vec![b' ';MAX_BODY as usize+1]).is_none());
+        let epk=fixture_epk(false);let raw=serde_json::to_vec(&invite()).unwrap();
+        let envelope=crypto::keys().seal(&epk,&raw).unwrap();
+        // An EPK always selects the encrypted path; a plaintext body with
+        // that header must not turn into a normal unencrypted request.
+        assert!(decode_call_action(&Some(epk.clone()),&raw).is_none());
+        let malformed=[
+            json!({"iv":envelope.iv,"ct":envelope.ct,"extra":false}),
+            json!({"iv":null,"ct":envelope.ct}),
+            json!({"iv":"AA==","ct":envelope.ct}),
+            json!({"iv":envelope.iv,"ct":""}),
+        ];
+        for value in malformed {
+            assert!(decode_call_action(&Some(epk.clone()),&serde_json::to_vec(&value).unwrap()).is_none());
+        }
+        assert!(decode_call_action(&Some(String::new()),&serde_json::to_vec(&envelope).unwrap()).is_none());
+    }
+
+    #[tokio::test]
+    async fn authenticated_encrypted_invitation_keeps_browser_wire_contract() {
+        let f=fixture().await;
+        let epk=fixture_epk(false);
+        // Synthetic envelope using the shared symmetric ECDH/GCM primitive;
+        // no external network or device is involved in this Warp test.
+        let envelope=crypto::keys().seal(&epk,&serde_json::to_vec(&invite()).unwrap()).unwrap();
+        let result=warp::test::request().method("POST")
+            .path(&format!("/dm-call?with={}&org={}",f.bob,f.org))
+            .header("cookie","authpad_session=call-fixture-alice")
+            .header("x-cortex-call-viewer",f.alice.to_string())
+            .header("x-cortex-call-action","1")
+            .header("x-cortex-epk",epk.as_str())
+            .json(&envelope)
+            .reply(&with_registry(f.db.clone(),f.registry.clone()).recover(crate::auth::handle_rejection)).await;
+        assert_eq!(result.status(),StatusCode::OK);
+        assert_eq!(&result.headers()["cache-control"],"no-store");
+        let encrypted:crypto::Envelope=serde_json::from_slice(result.body()).unwrap();
+        let clear=crypto::keys().open(&epk,&encrypted).unwrap();
+        let value:Value=serde_json::from_slice(&clear).unwrap();
+        assert_eq!(value["call"]["state"],"ringing");
+        assert_eq!(value["call"]["role"],"caller");
+        assert_eq!(value["call"]["mode"],"voice");
+        assert_eq!(data(request(&f,"bob",f.bob,f.alice,None).await)["call"]["id"],value["call"]["id"]);
+    }
 
     #[tokio::test]
     async fn ordinary_call_consent_roles_and_bound_signaling() {
