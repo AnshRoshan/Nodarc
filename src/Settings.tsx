@@ -1,4 +1,5 @@
 import { BRAND } from "./brand.ts";
+import InstallOnDevice from "./InstallOnDevice";
 import {
   Badge,
   Box,
@@ -113,7 +114,7 @@ const NAV: {
     label: "Appearance",
     icon: VscColorMode,
     hue: "accent.cyan",
-    blurb: "Light or dark, and the colours the editor wears.",
+    blurb: "Theme, installation on this device, and editor colours.",
   },
   {
     id: "editor",
@@ -488,7 +489,7 @@ function AppearancePanel() {
     <>
       <PanelHead
         title="Appearance"
-        sub="Chrome brightness and the code editor colour theme."
+        sub="App theme, installation on this device, and the code editor colour theme."
       />
       <Card>
         <Text fontSize="sm" fontWeight={600} mb={3}>
@@ -510,6 +511,10 @@ function AppearancePanel() {
             </Button>
           ))}
         </HStack>
+      </Card>
+
+      <Card>
+        <InstallOnDevice />
       </Card>
 
       <Card>
