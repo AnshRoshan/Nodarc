@@ -4,6 +4,7 @@ import { acceptConversationClearResponse, acceptMessageDeleteResponse, requireMe
 import { encFetch } from "./crypto";
 import { WorkspaceReadError } from "./workspaceReads";
 import { REACTION_PAGE_HEADERS } from "./reactionOverflowController";
+import { requestOwnerArchiveRestore } from "./ownerArchiveRestore";
 
 export type Me = { email: string; name: string; role: string; mfa: boolean };
 export type Org = { id: number; name: string; slug: string };
@@ -839,13 +840,7 @@ export async function adminExportAll(): Promise<void> {
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 export async function adminImportAll(file: File): Promise<void> {
-  const res = await fetch("/api/admin/import-all", {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/zip" },
-    body: file,
-  });
-  await json(res);
+  await requestOwnerArchiveRestore(file);
 }
 
 // Download one organization's rows and content. Same archive shape as
