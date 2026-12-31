@@ -189,22 +189,96 @@ try {
   for(const width of [390,1280]){
     const {context,page,errors,attempted}=await browserPage(width);
     try{
-      const mute=page.getByRole("button",{name:"Mute alerts for this visit",exact:true});
+      const bell=page.getByRole("button",{name:/^Conversation alerts for this visit:/});
+      const labels={default:"General settings",mentions:"Mentions only",muted:"Muted"};
       const toasts=page.locator("#chakra-toast-manager-bottom-right");
       const toast=label=>toasts.getByText(label,{exact:true});
       const alerts=()=>page.evaluate(()=>window.qaFixture.alerts());
-      const pressed=async expected=>{
-        await mute.waitFor();
-        await page.waitForFunction(expected=>[...document.querySelectorAll('button[aria-label="Mute alerts for this visit"]')]
-          .some(b=>!b.disabled&&b.getAttribute("aria-pressed")===String(expected)),expected);
+      const modeIs=async mode=>{
+        await bell.waitFor();
+        await page.waitForFunction(label=>[...document.querySelectorAll("button")]
+          .some(b=>!b.disabled&&b.getAttribute("aria-label")===`Conversation alerts for this visit: ${label}`),labels[mode]);
+      };
+      const pressed=expected=>modeIs(expected?"muted":"default");
+      const popup=page.getByRole("dialog",{name:"Conversation alert mode",exact:true});
+      const radio=mode=>popup.getByRole("radio",{name:labels[mode],exact:true});
+      const bellFocused=()=>page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")?.startsWith("Conversation alerts for this visit:"));
+      const alertOptionsClosed=async phase=>{
+        try {
+          await popup.waitFor({state:"hidden"});
+          // Check the actual DOM section as well as the accessible locator.
+          // Opacity zero or a hidden positioner is not sufficient if the
+          // inner motion element overrides visibility during its exit.
+          await page.waitForFunction(()=>[...document.querySelectorAll('[aria-label="Conversation alert mode"]')].every(el=>{
+            const r=el.getBoundingClientRect();
+            return getComputedStyle(el).display==="none" && r.width===0 && r.height===0;
+          }));
+          assert.equal(await bell.getAttribute("aria-expanded"),"false");
+        } catch(error) {
+          const state=await page.evaluate(()=>{
+            const brief=el=>{
+              if(!el)return null;
+              const style=getComputedStyle(el);
+              return {tag:el.tagName,role:el.getAttribute("role"),label:el.getAttribute("aria-label")?.slice(0,100),
+                expanded:el.getAttribute("aria-expanded"),hidden:el.getAttribute("aria-hidden"),
+                display:style.display,visibility:style.visibility,opacity:style.opacity};
+            };
+            return {
+              bell:brief(document.querySelector('button[aria-label^="Conversation alerts for this visit:"]')),
+              focus:brief(document.activeElement),
+              panels:[...document.querySelectorAll('[aria-label="Conversation alert mode"]')].slice(0,4)
+                .map(el=>({...brief(el),parent:brief(el.parentElement),children:el.childElementCount}))
+            };
+          }).catch(()=>({unavailable:true}));
+          console.error("Synthetic alert popup close failure",width,phase,JSON.stringify(state));
+          throw error;
+        }
+      };
+      const openAlertOptions=async (key="Enter")=>{
+        const current=(await bell.getAttribute("aria-label")).split(": ").at(-1);
+        await press(bell,key);
+        await popup.waitFor();
+        await popup.getByText("Until you leave this organization or reload. General settings still apply. Unread counts stay.",{exact:true}).waitFor();
+        assert.equal(await popup.getByRole("radio",{name:current,exact:true}).isChecked(),true);
+        await page.waitForFunction(()=>document.activeElement?.matches('input[type="radio"]:checked') &&
+          !!document.activeElement.closest('[aria-label="Conversation alert mode"]'));
+        assert.equal(await popup.evaluate(el=>{
+          const r=el.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1;
+        }),true,"alert options exceed viewport");
+      };
+      const chooseMode=async (mode,key="Enter")=>{
+        await openAlertOptions(key);
+        const option=radio(mode);
+        await option.check();
+        await modeIs(mode);
+        assert.equal(await option.isChecked(),true);
+        await press(option,"Escape");
+        await alertOptionsClosed("selection Escape");
+        await bellFocused();
       };
       await press(page.getByRole("button",{name:"Chat",exact:true}));
       await selectChat(page,"group","North space");
       await pressed(false);
-      assert.ok(await mute.evaluate(b=>b.getBoundingClientRect().right<=window.innerWidth+1));
+      assert.ok(await bell.evaluate(b=>b.getBoundingClientRect().right<=window.innerWidth+1));
+
+      // Real keyboard transitions, with no simulated focus transfer: Escape
+      // restores the bell; Tab reaches the actual next header control; the
+      // reverse Tab returns to the bell through the native radio tab stop.
+      await openAlertOptions("Space");
+      await page.keyboard.press("Escape");
+      await alertOptionsClosed("Escape"); await bellFocused();
+      await openAlertOptions();
+      await page.keyboard.press("Tab");
+      await alertOptionsClosed("Tab");
+      const clear=page.getByRole("button",{name:"Clear conversation",exact:true});
+      assert.equal(await clear.evaluate(el=>document.activeElement===el),true,"Tab did not reach the next header control");
+      await openAlertOptions();
+      await page.keyboard.press("Shift+Tab");
+      await alertOptionsClosed("Shift+Tab"); await bellFocused();
+      await pressed(false);
       await change(page,[["g:10","North first alert",2],["g:20","South first alert",3]]);
       await toast("North first alert").waitFor();await toast("South first alert").waitFor();
-      await press(mute,"Space");await pressed(true);
+      await chooseMode("muted","Space");await pressed(true);
       await toast("North first alert").waitFor({state:"hidden"});
       assert.equal(await toast("South first alert").isVisible(),true,"mute closed another conversation's toast");
       // No audible replay from a newly observed but individually muted thread.
@@ -232,9 +306,9 @@ try {
       await inbox.getByRole("button",{name:"Close notifications",exact:true}).click();
       await inbox.waitFor({state:"hidden"});
       await selectChat(page,"dm","Peer Example");await pressed(false);
-      await mute.click();await pressed(true);
+      await chooseMode("muted");await pressed(true);
       await selectChat(page,"group","North space");await pressed(true);
-      await mute.click();await pressed(false);
+      await chooseMode("default");await pressed(false);
       await refresh(page);
       assert.equal(await toast("North muted activity").count(),0,"unmute replayed a watermark");
       await page.waitForTimeout(450);
@@ -244,31 +318,52 @@ try {
       assert.equal(await toast("Peer muted activity").count(),0);
       assert.ok((await alerts()).soundStarts>beforeUnmute.soundStarts);
 
-      // Synthetic desktop permission/notification and focus model, no OS
-      // permission or audio device: only the unmuted thread reaches them.
+      // Mentions-only is an independent third mode. Tightening closes
+      // the selected chat's transient alerts, not unread markers or inbox.
+      const readMarkers=()=>page.evaluate(()=>Object.keys(localStorage)
+        .filter(key=>key.startsWith("cortex-chat-read-v2:")).sort().map(key=>[key,localStorage.getItem(key)]));
+      const beforeMode=await readMarkers();
+      await chooseMode("mentions");
+      await toast("North live after unmute").waitFor({state:"hidden"});
+      assert.deepEqual(await readMarkers(),beforeMode);
+      await page.waitForTimeout(450);
+      const beforeMention=await alerts();
+      await change(page,[["g:10","North not a mention",11]]);
+      assert.equal(await toast("North not a mention").count(),0);
+      assert.equal((await alerts()).soundStarts,beforeMention.soundStarts);
+      await chooseMode("default"); await refresh(page);
+      assert.equal(await toast("North not a mention").count(),0,"relaxing mentions replayed a watermark");
+      await chooseMode("mentions");
+      await change(page,[["g:10","@Fixture Member North true mention",12]]);
+      await toast("@Fixture Member North true mention").waitFor();
+      assert.ok((await alerts()).soundStarts>beforeMention.soundStarts);
+
+      // Synthetic desktop permission/notification/focus, no OS permission or
+      // audio device. A muted DM and a non-mention group update cannot alert.
       await page.evaluate(()=>window.qaFixture.setFocused(false));
       const beforeDesktop=await alerts();
-      await change(page,[["dm:2","Peer background muted",10]]);
+      await change(page,[["dm:2","Peer background muted",10],["g:10","North background non-mention",13]]);
       assert.equal((await alerts()).desktop.length,beforeDesktop.desktop.length);
-      await change(page,[["g:10","North background live",10]]);
+      assert.equal(await toast("North background non-mention").count(),0);
+      await change(page,[["g:10","@Fixture Member North background mention",14]]);
       await page.waitForFunction(n=>window.qaFixture.alerts().desktop.length===n+1,beforeDesktop.desktop.length);
       const created=await alerts();
       assert.equal(created.soundStarts,beforeDesktop.soundStarts);
       assert.equal(created.permissionRequests,0);
-      await mute.click();await pressed(true);
+      await chooseMode("muted");await pressed(true);
       assert.equal((await alerts()).desktop.at(-1).closed,true,"explicit mute did not close this thread's desktop alert");
       await page.evaluate(()=>window.qaFixture.setFocused(true));
 
       // Current accepted group projection disappears and reappears with the
       // same numeric ID: the old visit choice must not resurrect.
       await page.evaluate(()=>window.qaFixture.hideGroup(10,true));await refresh(page);
-      await mute.waitFor({state:"detached"});
+      await bell.waitFor({state:"detached"});
       await page.evaluate(()=>window.qaFixture.hideGroup(10,false));await refresh(page);
       await pressed(false);
 
-      // Both types of mute are in memory only; exact account switch reuses
-      // the synthetic numeric viewer ID but starts an entirely fresh visit.
-      await mute.click();await pressed(true);
+      // Both restrictive modes are memory-only; exact account switch
+      // reuses the synthetic viewer ID but starts an entirely fresh visit.
+      await chooseMode("mentions");await modeIs("mentions");
       await selectChat(page,"dm","Peer Example");await pressed(true);
       await page.evaluate(()=>window.qaFixture.switchAccount());
       // The existing global section preference restores the conversation
@@ -276,7 +371,7 @@ try {
       await chat(page).waitFor();
       await selectChat(page,"group","North space");await pressed(false);
       await selectChat(page,"dm","Peer Example");await pressed(false);
-      await mute.click();await pressed(true);
+      await chooseMode("muted");await pressed(true);
       await showList(page);
       await page.getByRole("button",{name:"Account",exact:true}).click();
       await page.getByRole("menuitem",{name:"Sign out",exact:true}).click();
@@ -292,7 +387,7 @@ try {
         // Exercise a genuine existing roster-loss path: the group details
         // read becomes unavailable when opening its membership panel.
         await selectChat(page,"group","South space");await pressed(false);
-        await mute.click();await pressed(true);
+        await chooseMode("muted");await pressed(true);
         await page.evaluate(()=>window.qaFixture.denyDetail(20,true));
         await page.getByRole("button",{name:"Switch space",exact:true}).click();
         await page.getByRole("button",{name:"South space actions",exact:true}).click();
@@ -303,7 +398,7 @@ try {
       }
       assert.equal(await page.evaluate(()=>Object.keys(localStorage).some(k=>/mute/i.test(k))),false);
       await noLeaks(page,errors,attempted);
-      progress(width+"px actual group/DM independent alerts, passive unread/inbox, no replay, scoped desktop closure, admission and account reset");
+      progress(width+"px actual group/DM independent visit alert modes, true mentions, passive unread/inbox, no replay, scoped desktop closure, admission and account reset");
     }finally{await context.close();}
   }
 } finally {await browser.close();}
