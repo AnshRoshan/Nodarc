@@ -320,7 +320,11 @@ function EmojiInput({ onPick, onBegin, onDismiss, disabled }: {
         mb="3px"
         _hover={{ color: "ink.base", bg: "surface.hover" }}
       />
-      <MenuList minW="auto" p={1.5}>
+      {/* Like message actions, this controlled picker must leave layout and
+          accessibility when closed even if Motion retains a visible empty list. */}
+      <MenuList minW="auto" p={1.5}
+        style={isOpen ? undefined : { display: "none" }}
+        aria-hidden={isOpen ? undefined : true}>
         <Box role="presentation" display="grid" gridTemplateColumns="repeat(6, 1fr)" gap={0.5}>
           {INPUT_EMOJI.map(([emoji, name]) => (
             <MenuItem
