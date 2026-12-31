@@ -32,6 +32,22 @@ const bundle=await build({
       {id:301,group_id:30,name:"One Project"}
     ].map(w=>({...w,slug:"fixture-"+w.id,created_by:1}));
     window.switches=[];window.actions=[];window.requests=[];
+    // Bounded synthetic traces let a failure distinguish a missed selection
+    // from a successful selection followed by an unexpected reopen.
+    window.switcherTrace=[];
+    for(const type of ["keydown","keyup","input","focusin","click"]){
+      document.addEventListener(type,event=>{
+        const node=event.target;
+        if(!(node instanceof HTMLElement))return;
+        const label=node.getAttribute("aria-label");
+        const panel=node.closest('[role="dialog"]')?.getAttribute("aria-label");
+        if(!panel&&label!=="Switch space"&&label!=="Switch project")return;
+        if((type==="keydown"||type==="keyup")&&event.key!=="Enter"&&event.key!=="Space"&&event.key!==" ")return;
+        window.switcherTrace.push({type,label,panel,key:event.key??null,
+          value:node instanceof HTMLInputElement?node.value.slice(0,80):null});
+        if(window.switcherTrace.length>32)window.switcherTrace.shift();
+      },true);
+    }
     window.fetch=async(url,init)=>{window.requests.push([String(url),init?.method]);throw Error("Unexpected request")};
     function App(){
       const [group,setGroup]=useState(10),[project,setProject]=useState(null);
@@ -80,6 +96,18 @@ try {
   const waitFilterFocus=async label=>page.waitForFunction(label=>
     document.activeElement?.getAttribute("aria-label")===label,label);
   const switches=()=>page.evaluate(()=>window.switches);
+  // This is a synthetic external state injection rather than a native
+  // gesture. React may commit it after page.evaluate returns. Wait for the
+  // visible new scope and cleared project before opening another selector.
+  async function forceGroup(id,name){
+    await page.evaluate(id=>window.forceGroup(id),id);
+    await page.waitForFunction(name=>{
+      const space=document.querySelector('button[aria-label="Switch space"]');
+      const project=document.querySelector('button[aria-label="Switch project"]');
+      return space?.getAttribute("aria-description")==="Current space: "+name &&
+        project?.getAttribute("aria-description")===null;
+    },name);
+  }
   await spaceTrigger.waitFor();
   await key("Tab");await focus(before);await key("Tab");await focus(spaceTrigger);await key("Enter");await space.waitFor();await waitFilterFocus("Filter spaces");await focus(spaces);
   assert.match(await spaces.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby")).textContent),/single matching/);
@@ -102,7 +130,7 @@ try {
   await projects.fill("Private");await key("Enter");await project.waitFor({state:"hidden"});
   assert.deepEqual(await switches(),[["space",20],["project",202]]);
   await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");
-  await projects.fill("Private");await page.evaluate(()=>window.forceGroup(10));
+  await projects.fill("Private");await forceGroup(10,"North Alpha");
   await project.waitFor({state:"hidden"});assert.deepEqual(await switches(),[["space",20],["project",202]]);
   await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");assert.equal(await projects.inputValue(),"");
   await projects.fill("Plan");await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202]]);
@@ -114,7 +142,12 @@ try {
   await focus(ancillary);await key("ArrowDown");await focus(ancillary);
   await key("Shift+Tab");await focus(quarterly);await key("End");await focus(archive);await key("Space");
   await project.waitFor({state:"hidden"});assert.deepEqual(await switches(),[["space",20],["project",202],["project",102]]);
-  await page.evaluate(()=>window.forceGroup(30));await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");
+  await forceGroup(30,"Single Room");await projectTrigger.focus();await key("Enter");await project.waitFor();await waitFilterFocus("Filter projects");
+  // Verify that the injected group is really the one being tested, then
+  // keep both original Enter actions (unfiltered and immediately after fill).
+  await choice(project,"One Project").waitFor();
+  assert.equal(await project.locator("button[data-switch-choice]").count(),1);
+  assert.equal(await projects.inputValue(),"");
   // A single visible choice with no typed filter is not an implicit pick.
   await key("Enter");assert.deepEqual(await switches(),[["space",20],["project",202],["project",102]]);
   await projects.fill("One Project");await key("Enter");await project.waitFor({state:"hidden"});
@@ -179,18 +212,23 @@ try {
       const active=document.activeElement;
       const describe=node=>node?{
         tag:node.tagName,label:node.getAttribute("aria-label"),
-        role:node.getAttribute("role"),expanded:node.getAttribute("aria-expanded")
+        role:node.getAttribute("role"),expanded:node.getAttribute("aria-expanded"),
+        scope:node.getAttribute("aria-description")
       }:null;
       const panels=["Choose a space","Choose a project"].map(label=>{
         const el=document.querySelector(`[role="dialog"][aria-label="${label}"]`);
         const parent=el?.parentElement;
         const style=el?getComputedStyle(el):null,outer=parent?getComputedStyle(parent):null;
+        const search=el?.querySelector('input[type="search"]');
+        const rows=el?.querySelectorAll('button[data-switch-choice]');
         return {label,display:style?.display,visibility:style?.visibility,opacity:style?.opacity,
-          parentDisplay:outer?.display,parentVisibility:outer?.visibility};
+          parentDisplay:outer?.display,parentVisibility:outer?.visibility,
+          query:search?.value?.slice(0,80),choiceCount:rows?.length,
+          choices:[...rows??[]].slice(0,8).map(row=>row.textContent?.slice(0,100))};
       });
       return {active:describe(active),hasFocus:document.hasFocus(),
         triggers:["Switch space","Switch project"].map(label=>describe(document.querySelector(`button[aria-label="${label}"]`))),
-        panels};
+        panels,switches:window.switches?.slice(-12),trace:window.switcherTrace?.slice(-16)};
     }).catch(()=>null);
     console.error("Synthetic switcher failure state:",JSON.stringify(state));
   }
