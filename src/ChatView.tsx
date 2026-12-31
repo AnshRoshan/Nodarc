@@ -72,6 +72,8 @@ import { firstNewLoadedMessage, type OpeningReadBoundary } from "./chatOpeningAn
 import { insertComposerEmoji } from "./chatComposerEmoji";
 import ChatAvatar from "./ChatAvatar";
 import LoadedConversationFiles from "./LoadedConversationFiles";
+import LoadedConversationReplies from "./LoadedConversationReplies";
+import { loadedReplyTargetRow } from "./chatLoadedReplyIndex";
 import { loadedChatFileRow } from "./chatLoadedFileIndex";
 import ConversationSearch from "./ConversationSearch";
 import ReplyOriginalDialog, { type ReplyOriginalReference } from "./ReplyOriginalDialog";
@@ -2052,6 +2054,23 @@ function ChatSession({
                 const row = loadedChatFileRow(timeline, file);
                 row?.focus({ preventScroll: true });
                 row?.scrollIntoView({ block: "center" });
+              });
+              return true;
+            }} />}
+          {authorized && reactionVisible && !directTransferOpen && <LoadedConversationReplies
+            messages={messages} jump={target => {
+              const timeline = scrollRef.current, scope = tools.current?.scope;
+              const current = () => active.current && !document.hidden && !directTransferVisible.current &&
+                !!scope && !scope.signal.aborted && scope.isCurrent() && tools.current?.scope === scope &&
+                scrollRef.current === timeline;
+              if (!current() || !loadedReplyTargetRow(timeline, currentReplyRows.current, target)) return false;
+              tools.current?.search.clear();
+              setSearchOpen(false);
+              requestAnimationFrame(() => {
+                if (!current()) return;
+                const row = loadedReplyTargetRow(timeline, currentReplyRows.current, target);
+                row?.focus({ preventScroll:true });
+                row?.scrollIntoView({ block:"center" });
               });
               return true;
             }} />}
