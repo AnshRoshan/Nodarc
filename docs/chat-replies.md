@@ -92,11 +92,13 @@ Open **Search this conversation → Replies in loaded messages** to inspect
 connected branches of replies already in the current chat timeline. Only
 valid earlier-parent edges between currently loaded, unique message IDs
 are shown. Counts are for the loaded snapshot, not the complete conversation.
-The view lists up to 50 recently active loaded branches and up to 50
-chronological loaded messages per branch. It displays author labels,
+The view lists up to 50 recently active loaded branches. Each selected branch
+shows up to 50 chronological loaded messages per page, with Previous and Next
+for additional messages already in the current loaded snapshot. No history is
+fetched to fill these pages. It displays author labels,
 timestamps, direct-reply counts and message IDs, not copied message bodies.
 Missing/deleted/unloaded parents are not fetched and an earlier parent may
 exist outside the first loaded message. Choose a message to close search and
 focus its current timeline row after independently revalidating the branch,
-edge and conversation. No history paging, network request, follow/mute,
+edge and conversation. No additional history fetch, network request, follow/mute,
 notification or read-marker mutation is performed by this navigator.
