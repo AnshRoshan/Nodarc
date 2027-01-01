@@ -405,3 +405,7 @@ has **Data → Export everything** (contains sensitive data, password hashes and
 sealed 2FA data; protect it and retain the data key securely). For a consistent
 whole-volume backup and isolated restore, see [DEPLOY.md](DEPLOY.md). The built-in
 daily maintenance is not a backup.
+
+## Product information
+
+[About, privacy, terms, licensing, security, accessibility and support](PRODUCT-INFORMATION.md).
